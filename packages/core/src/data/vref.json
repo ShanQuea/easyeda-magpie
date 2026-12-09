@@ -1,0 +1,20 @@
+{
+	"$comment": "可调稳压器反馈基准电压（V），按料号前缀匹配。库参数里没有基准电压时才查这里，查不到再用'输出电压'范围下限兜底。",
+	"entries": [
+		{ "prefix": "TPS54360", "vref": 0.8 },
+		{ "prefix": "TPS54331", "vref": 0.8 },
+		{ "prefix": "TPS5430", "vref": 1.221 },
+		{ "prefix": "TPS563200", "vref": 0.768 },
+		{ "prefix": "TPS62130", "vref": 0.8 },
+		{ "prefix": "TLV62569", "vref": 0.6 },
+		{ "prefix": "LMR14030", "vref": 0.75 },
+		{ "prefix": "LM2596", "vref": 1.23 },
+		{ "prefix": "LM317", "vref": 1.25 },
+		{ "prefix": "AMS1117", "vref": 1.25 },
+		{ "prefix": "XL4015", "vref": 1.25 },
+		{ "prefix": "MP1584", "vref": 0.8 },
+		{ "prefix": "MP2307", "vref": 0.925 },
+		{ "prefix": "MT3608", "vref": 0.6 },
+		{ "prefix": "SY8089", "vref": 0.6 }
+	]
+}

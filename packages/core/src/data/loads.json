@@ -1,0 +1,33 @@
+{
+	"$comment": "常见芯片、模块的电源电流（A），按料号前缀匹配，先匹配到的生效。typ 是常见工况下的平均电流，算发热用；peak 是瞬时最大，比稳压器额定电流用。数值取数据手册常见工况，偏保守。库参数里有电流时优先用库参数。",
+	"entries": [
+		{ "prefix": "ESP32-S3", "typ": 0.12, "peak": 0.5, "note": "Wi-Fi 发射" },
+		{ "prefix": "ESP32-C3", "typ": 0.1, "peak": 0.35, "note": "Wi-Fi 发射" },
+		{ "prefix": "ESP32-C6", "typ": 0.1, "peak": 0.35, "note": "Wi-Fi 发射" },
+		{ "prefix": "ESP32", "typ": 0.12, "peak": 0.5, "note": "Wi-Fi 发射" },
+		{ "prefix": "ESP8266", "typ": 0.08, "peak": 0.4, "note": "Wi-Fi 发射" },
+		{ "prefix": "ESP-12", "typ": 0.08, "peak": 0.4, "note": "Wi-Fi 发射" },
+		{ "prefix": "NRF52", "typ": 0.008, "peak": 0.016 },
+		{ "prefix": "STM32H7", "typ": 0.15, "peak": 0.3 },
+		{ "prefix": "STM32F4", "typ": 0.05, "peak": 0.1 },
+		{ "prefix": "STM32F1", "typ": 0.03, "peak": 0.05 },
+		{ "prefix": "STM32G0", "typ": 0.01, "peak": 0.02 },
+		{ "prefix": "STM32", "typ": 0.04, "peak": 0.08 },
+		{ "prefix": "GD32", "typ": 0.04, "peak": 0.08 },
+		{ "prefix": "CH32V", "typ": 0.02, "peak": 0.04 },
+		{ "prefix": "CH32F", "typ": 0.02, "peak": 0.04 },
+		{ "prefix": "RP2040", "typ": 0.025, "peak": 0.05 },
+		{ "prefix": "ATMEGA", "typ": 0.01, "peak": 0.02 },
+		{ "prefix": "CH340", "typ": 0.012, "peak": 0.02 },
+		{ "prefix": "CH343", "typ": 0.012, "peak": 0.02 },
+		{ "prefix": "CP210", "typ": 0.02, "peak": 0.03 },
+		{ "prefix": "W5500", "typ": 0.13, "peak": 0.18 },
+		{ "prefix": "SIM800", "typ": 0.2, "peak": 2.0, "note": "GSM 突发" },
+		{ "prefix": "SIM7600", "typ": 0.3, "peak": 2.0, "note": "LTE 突发" },
+		{ "prefix": "MAX30102", "typ": 0.002, "peak": 0.05, "note": "LED 脉冲" },
+		{ "prefix": "MPU-6050", "typ": 0.004, "peak": 0.004 },
+		{ "prefix": "MPU6050", "typ": 0.004, "peak": 0.004 },
+		{ "prefix": "WS2812", "typ": 0.02, "peak": 0.06, "note": "满亮白光" },
+		{ "prefix": "SK6812", "typ": 0.02, "peak": 0.06, "note": "满亮白光" }
+	]
+}
