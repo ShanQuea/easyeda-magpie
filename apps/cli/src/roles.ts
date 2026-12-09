@@ -72,6 +72,12 @@ export function buildTeam(config: UserConfig, transportFor: (channelProxy?: stri
 	return { team, tools, assigned, configs, proxies, signature: JSON.stringify(parts) };
 }
 
+export function lightReader(designer: LlmConfig): LlmConfig | undefined {
+	return designer.provider !== 'anthropic' && designer.reasoning && !['minimal', 'low'].includes(designer.reasoning)
+		? { ...designer, reasoning: 'low' }
+		: undefined;
+}
+
 export function vendorOf(channel: { kind: string; baseUrl?: string }): string {
 	if (channel.baseUrl) {
 		try {
@@ -97,7 +103,9 @@ export function formatTeam(designer: Designer | undefined, setup: TeamSetup, loc
 		const label = card.id === 'designer'
 			? designer && `${designer.label}${designer.vision === false ? (locale === 'zh' ? '（看不了图）' : ' (text only)') : ''}`
 			: setup.assigned[card.id];
-		lines.push(`${title}: ${label && llm ? `${label} · ${effortText(llm, locale)}` : `— ${card.fallback[locale]}`}`);
+		const light = card.id === 'reader' && !label && designer ? lightReader(designer.config) : undefined;
+		const fallback = light ? `— ${card.fallback[locale]} · ${effortText(light, locale)}` : `— ${card.fallback[locale]}`;
+		lines.push(`${title}: ${label && llm ? `${label} · ${effortText(llm, locale)}` : fallback}`);
 	}
 	return lines.join('\n');
 }
