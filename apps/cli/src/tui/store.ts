@@ -2,7 +2,9 @@ import type { AgentEvent, Plan } from '@jlc-magpie/agent';
 import type { MenuItem, MenuResult } from '../menu';
 import type { ResultSummary, Tone } from './format';
 import type { PermissionResult } from './permission';
+import type { AgentDone, AgentLive, SubagentRun } from './subagents';
 import { clip, humanizeArgs, summarizeResult } from './format';
+import { agentTitle, finalTitle, isHeartbeat, liveTail, slowestStep, SUBAGENT_TOOLS } from './subagents';
 
 export interface WelcomeInfo {
 	version: string;
@@ -24,7 +26,9 @@ export type Item
 		| { id: number; kind: 'user'; text: string; queued?: boolean; faded?: boolean }
 		| { id: number; kind: 'assistant'; text: string; faded?: boolean }
 		| { id: number; kind: 'reasoning'; text: string }
-		| { id: number; kind: 'tool'; name: string; args: string; summary: ResultSummary; sub: SubLine[]; faded?: boolean }
+		| { id: number; kind: 'tool'; name: string; args: string; summary: ResultSummary; sub: SubLine[]; faded?: boolean; agent?: AgentDone }
+		/** Ctrl+O 打开的子代理全过程 */
+		| { id: number; kind: 'detail'; text: string }
 		| { id: number; kind: 'note'; text: string; tone: Tone | 'dim' };
 
 /** 还没编号的条目 */
@@ -36,6 +40,8 @@ export interface Running {
 	args: string;
 	progress?: string;
 	sub: SubLine[];
+	/** 是派出去的子代理（资料员、审查员） */
+	agent?: AgentLive;
 }
 
 export interface StatusInfo {
@@ -49,6 +55,7 @@ export interface StatusInfo {
 	pid?: number;
 	/** 只读接入 */
 	readOnly?: boolean;
+	bypass?: boolean;
 }
 
 export type Prompt = { id: number } & PromptBody;
@@ -69,16 +76,19 @@ export interface TuiState {
 	exitArmed: boolean;
 	epoch: number;
 	plan?: Plan;
+	agents: SubagentRun[];
 }
 
 export interface EventContext {
 	roleLabel: (role: 'reader' | 'reviewer' | 'vision') => string;
 	contextWindow?: number;
 	nextId: () => number;
+	/** 测试里固定时间 */
+	now?: () => number;
 }
 
 export function initState(status: StatusInfo): TuiState {
-	return { items: [], streamText: '', streamReasoning: '', running: [], status, exitArmed: false, epoch: 0 };
+	return { items: [], streamText: '', streamReasoning: '', running: [], status, exitArmed: false, epoch: 0, agents: [] };
 }
 
 const GROUP_NAMES: Record<string, string> = { 'core': '基础', 'schematic-edit': '改原理图', 'layout': '布局', 'routing': '布线', 'copper-edit': '改铜皮', 'measure': '测量', 'datasheet': '手册', 'manufacturing': '生产', 'calc': '计算' };
@@ -97,7 +107,31 @@ function firstLine(text: string, width = 88): string {
 	return clip(text.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '', width);
 }
 
+const MAX_AGENTS = 30;
+
+/** 子代理记录：开一条 */
+function startAgent(state: TuiState, ctx: EventContext, id: string, name: string, input: Record<string, unknown>): { state: TuiState; live?: AgentLive } {
+	const role = SUBAGENT_TOOLS[name];
+	if (!role)
+		return { state };
+	const now = (ctx.now ?? Date.now)();
+	const title = agentTitle(name, input);
+	const question = typeof input.question === 'string' ? input.question : undefined;
+	const run: SubagentRun = { id, tool: name, role: ctx.roleLabel(role), title, ...question && { question }, startedAt: now, steps: [], transcript: [], streams: {} };
+	const agents = [...state.agents.filter(a => a.id !== id), run].slice(-MAX_AGENTS);
+	return { state: { ...state, agents }, live: { role: run.role, title, startedAt: now, steps: [] } };
+}
+
+function updateAgent(state: TuiState, id: string, fn: (run: SubagentRun) => SubagentRun): TuiState {
+	return state.agents.some(a => a.id === id) ? { ...state, agents: state.agents.map(a => a.id === id ? fn(a) : a) } : state;
+}
+
+function updateLive(state: TuiState, id: string, fn: (live: AgentLive) => AgentLive): TuiState {
+	return { ...state, running: state.running.map(r => r.id === id && r.agent ? { ...r, agent: fn(r.agent) } : r) };
+}
+
 export function applyEvent(state: TuiState, event: AgentEvent, ctx: EventContext): TuiState {
+	const now = (ctx.now ?? Date.now)();
 	switch (event.type) {
 		case 'delta':
 			return event.kind === 'text' ? { ...state, streamText: state.streamText + event.text } : { ...state, streamReasoning: state.streamReasoning + event.text };
@@ -106,27 +140,61 @@ export function applyEvent(state: TuiState, event: AgentEvent, ctx: EventContext
 			return { ...next, items: [...next.items, { id: ctx.nextId(), kind: 'assistant', text: event.text.trim() }] };
 		}
 		case 'tool': {
-			const next = flush(state, ctx);
-			const running = next.running.some(r => r.id === event.id)
-				? next.running
-				: [...next.running, { id: event.id, name: event.name, args: humanizeArgs(event.input), sub: [] }];
-			return { ...next, running, ...next.busy && { busy: { ...next.busy, tool: event.name } } };
+			let next = flush(state, ctx);
+			const existing = next.running.find(r => r.id === event.id);
+			if (existing?.agent) {
+				// 排过队的子代理：从真正开始算时间
+				next = updateAgent(next, event.id, run => ({ ...run, startedAt: now }));
+				next = { ...next, running: next.running.map(r => r.id === event.id ? { ...r, progress: undefined, agent: { ...r.agent!, startedAt: now } } : r) };
+			}
+			else if (!existing) {
+				const started = startAgent(next, ctx, event.id, event.name, event.input);
+				next = { ...started.state, running: [...next.running, { id: event.id, name: event.name, args: humanizeArgs(event.input), sub: [], ...started.live && { agent: started.live } }] };
+			}
+			return { ...next, ...next.busy && { busy: { ...next.busy, tool: event.name } } };
 		}
-		case 'tool_queued':
-			return state.running.some(r => r.id === event.id)
-				? state
-				: { ...state, running: [...state.running, { id: event.id, name: event.name, args: humanizeArgs(event.input), progress: '排队中', sub: [] }] };
-		case 'tool_progress':
-			return { ...state, running: state.running.map(r => r.id === event.id ? { ...r, progress: firstLine(event.message) } : r) };
-		case 'subagent_message': {
-			if (event.message.role !== 'assistant' || !event.message.text.trim())
+		case 'tool_queued': {
+			if (state.running.some(r => r.id === event.id))
 				return state;
+			const started = startAgent(state, ctx, event.id, event.name, event.input);
+			return { ...started.state, running: [...state.running, { id: event.id, name: event.name, args: humanizeArgs(event.input), progress: '排队中', sub: [], ...started.live && { agent: started.live } }] };
+		}
+		case 'tool_progress': {
+			const running = state.running.find(r => r.id === event.id);
+			if (!running?.agent)
+				return { ...state, running: state.running.map(r => r.id === event.id ? { ...r, progress: firstLine(event.message) } : r) };
+			const text = firstLine(event.message, 200);
+			if (isHeartbeat(text))
+				return updateLive(state, event.id, live => ({ ...live, live: live.live ?? text }));
+			const step = { at: now, text };
+			return updateLive(updateAgent(state, event.id, run => ({ ...run, steps: [...run.steps, step] })), event.id, live => ({ ...live, steps: [...live.steps, step], live: undefined }));
+		}
+		case 'subagent_message': {
+			const next = updateAgent(state, event.id, run => ({ ...run, transcript: [...run.transcript, event.message] }));
+			if (event.message.role !== 'assistant' || !event.message.text.trim())
+				return next;
+			if (next.running.find(r => r.id === event.id)?.agent)
+				return updateLive(next, event.id, live => ({ ...live, live: undefined }));
 			const line = { role: ctx.roleLabel('reader'), text: `${event.message.batchCount > 1 ? `第 ${event.message.batch}/${event.message.batchCount} 批：` : ''}${firstLine(event.message.text, 72)}` };
-			return { ...state, running: state.running.map(r => r.id === event.id ? { ...r, sub: [...r.sub, line].slice(-3) } : r) };
+			return { ...next, running: next.running.map(r => r.id === event.id ? { ...r, sub: [...r.sub, line].slice(-3) } : r) };
+		}
+		case 'subagent_delta': {
+			const batch = event.message.batch;
+			const next = updateAgent(state, event.id, run => ({ ...run, streams: { ...run.streams, [batch]: (run.streams[batch] ?? '') + event.message.text } }));
+			const run = next.agents.find(a => a.id === event.id);
+			return run ? updateLive(next, event.id, live => ({ ...live, live: liveTail(run, batch) })) : next;
 		}
 		case 'tool_result': {
 			const run = state.running.find(r => r.id === event.id);
 			const result = event.result as any;
+			let agents = state.agents;
+			let agent: AgentDone | undefined;
+			if (run?.agent) {
+				agents = agents.map(a => a.id === event.id ? { ...a, endedAt: now, result: event.result, isError: event.isError } : a);
+				const record = agents.find(a => a.id === event.id)!;
+				const slowest = slowestStep(record);
+				agent = { role: record.role, title: finalTitle(record), seconds: Math.round((now - record.startedAt) / 1000), ...slowest && { slowest } };
+			}
 			const sub = [...run?.sub ?? []];
 			if (event.name === 'ask_reviewer' && typeof result?.reviewer === 'string')
 				sub.push({ role: ctx.roleLabel('reviewer'), text: firstLine(result.reviewer, 72) });
@@ -137,8 +205,9 @@ export function applyEvent(state: TuiState, event: AgentEvent, ctx: EventContext
 				: summarizeResult(event.name, event.result, event.isError, event.images?.length ?? 0);
 			return {
 				...state,
+				agents,
 				running: state.running.filter(r => r.id !== event.id),
-				items: [...state.items, { id: ctx.nextId(), kind: 'tool', name: event.name, args: run?.args ?? '', summary, sub }],
+				items: [...state.items, { id: ctx.nextId(), kind: 'tool', name: event.name, args: run?.args ?? '', summary, sub, ...agent && { agent } }],
 			};
 		}
 		case 'usage': {
@@ -227,7 +296,7 @@ export class TuiStore {
 	}
 
 	clear(): void {
-		this.update(s => ({ ...s, items: [], streamText: '', streamReasoning: '', running: [], epoch: s.epoch + 1 }));
+		this.update(s => ({ ...s, items: [], streamText: '', streamReasoning: '', running: [], agents: [], epoch: s.epoch + 1 }));
 	}
 
 	private ask<T>(make: (resolve: (v: T) => void) => PromptBody): Promise<T> {

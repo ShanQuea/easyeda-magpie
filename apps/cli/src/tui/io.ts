@@ -1,6 +1,8 @@
 import type { DesignHost } from '@jlc-magpie/agent';
 import type { MenuItem, MenuResult } from '../menu';
 import type { TuiStore } from './store';
+import { elapsed } from './format';
+import { finalTitle, formatAgentDetail } from './subagents';
 
 export interface TuiPrompts {
 	confirm: DesignHost['confirm'];
@@ -11,11 +13,15 @@ export interface TuiPrompts {
 	always: Set<string>;
 }
 
-export function tuiPrompts(store: TuiStore, options: { yes: boolean; currentTool: () => string | undefined }): TuiPrompts {
+export function tuiPrompts(store: TuiStore, options: { yes: boolean; currentTool: () => string | undefined; bypass?: () => boolean }): TuiPrompts {
 	const always = new Set<string>();
 	const confirm: DesignHost['confirm'] = async (lines, opts) => {
 		const sensitive = !!opts?.sensitive;
 		const tool = options.currentTool();
+		if (options.bypass?.()) {
+			store.note(`已自动批准${tool ? ` · ${tool}` : ''}：${lines[0] ?? ''}${lines.length > 1 ? ` 等 ${lines.length} 项` : ''}`);
+			return true;
+		}
 		if (!sensitive && (options.yes || (tool && always.has(tool))))
 			return true;
 		const title = sensitive ? '敏感改动' : `将要修改${tool ? ` · ${tool}` : ''}`;
@@ -49,4 +55,24 @@ export function tuiPrompts(store: TuiStore, options: { yes: boolean; currentTool
 		question: prompt => store.question(prompt),
 		always,
 	};
+}
+
+export async function showAgents(store: TuiStore): Promise<void> {
+	const runs = store.get().agents;
+	if (!runs.length) {
+		store.note('这段对话还没有派过子代理（资料员读手册、审查员挑错）');
+		return;
+	}
+	let run = runs.at(-1)!;
+	if (runs.length > 1) {
+		const picked = await store.select('看哪个子代理的过程？', [...runs].reverse().map(r => ({
+			value: r.id,
+			label: `${r.role.split(' · ')[0]} · ${finalTitle(r)}`,
+			hint: r.endedAt ? `用时 ${elapsed(r.endedAt - r.startedAt)}${r.isError ? ' · 出错' : ''}` : '还在跑',
+		})));
+		if (picked.kind !== 'pick')
+			return;
+		run = runs.find(r => r.id === picked.value) ?? run;
+	}
+	store.push({ kind: 'detail', text: formatAgentDetail(run) });
 }
