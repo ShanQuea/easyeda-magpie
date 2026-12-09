@@ -1,5 +1,6 @@
 import type { Rect } from './sheet-fit';
 import { log } from './log';
+import { modifyComponent } from './modify';
 import { sizeOf } from './sheet-fit';
 
 async function sheet() {
@@ -50,7 +51,7 @@ export async function shiftSheet(dx: number, dy: number): Promise<boolean> {
 		return false;
 	if (!dx && !dy)
 		return true;
-	await eda.sch_PrimitiveComponent.modify(s.getState_PrimitiveId(), { x: s.getState_X() + dx, y: s.getState_Y() + dy })
+	await modifyComponent(s.getState_PrimitiveId(), { x: s.getState_X() + dx, y: s.getState_Y() + dy })
 		.catch(error => log(`move sheet: ${error instanceof Error ? error.message : String(error)}`));
 	const after = await sheetBox();
 	return !!after && Math.abs(after[0] - before[0] - dx) < 1 && Math.abs(after[1] - before[1] - dy) < 1;
