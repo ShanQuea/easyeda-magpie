@@ -108,7 +108,7 @@ export function labelLength(net: string, grid: number, charWidth: number): numbe
 
 export function labelOrientation(pinRotation: number): { rotation: number; alignMode: 3 | 9 } {
 	const direction = ((pinRotation % 360) + 360) % 360;
-	return { rotation: direction % 180 === 0 ? 0 : direction, alignMode: direction < 180 ? 3 : 9 };
+	return { rotation: direction % 180 === 0 ? 0 : 90, alignMode: direction < 180 ? 3 : 9 };
 }
 
 export function runs<T extends PinInfo>(pins: T[], netOf: (pin: T) => string | undefined): Array<{ net: string; pins: T[] }> {

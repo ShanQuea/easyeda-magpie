@@ -9,7 +9,7 @@ it('网络标签朝引脚的引出方向旋转，并向引线外侧对齐', () =
 		{ rotation: 0, alignMode: 3 },
 		{ rotation: 90, alignMode: 3 },
 		{ rotation: 0, alignMode: 9 },
-		{ rotation: 270, alignMode: 9 },
+		{ rotation: 90, alignMode: 9 },
 	]);
 });
 
