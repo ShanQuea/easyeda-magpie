@@ -1,7 +1,9 @@
 import type { NetlistJson } from './netlist';
 import { drawings, findPin, missing, netFlags, netLabels, obstacles, partsByRef, placePart, polylines, verify } from './draw';
 import { forgetPages, openPageOf } from './locate';
+import { modifyComponent } from './modify';
 import { netlistText, partIn } from './netlist';
+import { removeConfirmed } from './remove';
 import { resizeSheet, sheetBox, shiftSheet } from './sheet';
 import { insideFrame, planFit } from './sheet-fit';
 
@@ -58,8 +60,12 @@ export async function disconnectPin(ref: string, number: string): Promise<void> 
 	const stay = Object.values(before.components ?? {}).flatMap(c => Object.entries(c.pinInfoMap ?? {})
 		.filter(([n, p]) => p.net === net && !(c.props.Designator === ref && n === number))
 		.map(([n]) => [c.props.Designator!, n] as const));
-	await verify(n => partIn(n, ref)?.pinInfoMap?.[number]?.net !== net
-		&& stay.every(([r, p]) => partIn(n, r)?.pinInfoMap?.[p]?.net === net), `${ref} ${number} 脚从 ${net} 断开`);
+	await verify((n) => {
+		const kept = stay.map(([r, p]) => partIn(n, r)?.pinInfoMap?.[p]?.net);
+		const now = net.startsWith('$') ? kept[0] : net;
+		return partIn(n, ref)?.pinInfoMap?.[number]?.net !== (now ?? net)
+			&& kept.every(k => !!k && k === now);
+	}, `${ref} ${number} 脚从 ${net} 断开`);
 }
 
 export async function movePart(ref: string, near: string): Promise<void> {
@@ -88,7 +94,7 @@ export async function movePart(ref: string, near: string): Promise<void> {
 	if (!placed.length)
 		throw new Error(`新放的 ${temp} 找不到了，${ref} 已经删掉，请 Ctrl+Z 撤回`);
 	for (const p of placed)
-		await eda.sch_PrimitiveComponent.modify(p.getState_PrimitiveId(), { designator: ref, ...uniqueId && { uniqueId } });
+		await modifyComponent(p.getState_PrimitiveId(), { designator: ref, ...uniqueId && { uniqueId } });
 	forgetPages();
 	await verify(n => !partIn(n, temp) && Object.entries(nets).every(([number, net]) => partIn(n, ref)?.pinInfoMap?.[number]?.net === net), `${ref} 挪到 ${near} 旁边`);
 }
@@ -98,7 +104,7 @@ export async function renamePart(ref: string, to: string): Promise<void> {
 	if (!parts.length)
 		throw new Error(await missing(ref));
 	for (const part of parts)
-		await eda.sch_PrimitiveComponent.modify(part.getState_PrimitiveId(), { designator: to });
+		await modifyComponent(part.getState_PrimitiveId(), { designator: to }, `改位号为 ${to}`);
 	forgetPages();
 	await verify(n => !!partIn(n, to) && !partIn(n, ref), `${ref} 改成 ${to}`);
 }
@@ -203,6 +209,9 @@ function onSegment([x, y]: Point, [[x1, y1], [x2, y2]]: Segment): boolean {
 export async function deleteParts(refs: string[]): Promise<{ deleted: string[]; missing: string[] }> {
 	const deleted: string[] = [];
 	const lost: string[] = [];
+	/** 嘉立创删不掉的（重试过） */
+	const failed: string[] = [];
+	const remains = new Map<string, Remains>();
 	for (const ref of refs) {
 		if (!await openPageOf(ref) && !(await partsByRef(ref)).length) {
 			lost.push(ref);
@@ -212,6 +221,16 @@ export async function deleteParts(refs: string[]): Promise<{ deleted: string[]; 
 		if (!parts.length) {
 			lost.push(ref);
 			continue;
+		}
+		const page = (await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid ?? '';
+		const dead = remains.get(page) ?? { pins: [], boxes: [] };
+		remains.set(page, dead);
+		for (const part of parts) {
+			for (const pin of await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(part.getState_PrimitiveId()) ?? [])
+				dead.pins.push([pin.getState_X(), pin.getState_Y()]);
+			const box = await eda.sch_Primitive.getPrimitivesBBox([part.getState_PrimitiveId()]).catch(() => undefined);
+			if (box)
+				dead.boxes.push([box.minX, box.minY, box.maxX, box.maxY]);
 		}
 		const netlist = JSON.parse(await netlistText() || '{}') as NetlistJson;
 		const pins = Object.entries(partIn(netlist, ref)?.pinInfoMap ?? {}).filter(([, p]) => p.net).map(([n]) => n);
@@ -223,11 +242,115 @@ export async function deleteParts(refs: string[]): Promise<{ deleted: string[]; 
 				// 叠放、直连别的脚的清不了，删件就行
 			}
 		}
-		await eda.sch_PrimitiveComponent.delete((await partsByRef(ref)).map(p => p.getState_PrimitiveId()));
+		const left = await removeConfirmed(eda.sch_PrimitiveComponent, (await partsByRef(ref)).map(p => p.getState_PrimitiveId()), async () => (await partsByRef(ref)).map(p => p.getState_PrimitiveId()), ref);
+		if (left.length) {
+			failed.push(ref);
+			continue;
+		}
 		deleted.push(ref);
+	}
+	for (const [page, dead] of remains) {
+		if (page && (await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid !== page)
+			await eda.dmt_EditorControl.openDocument(page);
+		await sweep(dead);
 	}
 	forgetPages();
 	if (deleted.length)
 		await verify(n => deleted.every(r => !partIn(n, r)), `删掉 ${deleted.join('、')}`);
+	if (failed.length)
+		throw new Error(`${failed.join('、')} 删不掉（重试过）${deleted.length ? `；${deleted.join('、')} 已删掉` : ''}`);
 	return { deleted, missing: lost };
+}
+
+type Box = [number, number, number, number];
+export interface Remains { pins: Point[]; boxes: Box[] }
+
+const within = ([x, y]: Point, b: Box, pad = 0) => x >= b[0] - pad && x <= b[2] + pad && y >= b[1] - pad && y <= b[3] + pad;
+const center = (b: Box): Point => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+
+async function boxOf(id: string): Promise<Box | undefined> {
+	const box = await eda.sch_Primitive.getPrimitivesBBox([id]).catch(() => undefined);
+	return box ? [box.minX, box.minY, box.maxX, box.maxY] : undefined;
+}
+
+export async function sweep(dead: Remains): Promise<void> {
+	const live = await pinPoints();
+	const wires = await eda.sch_PrimitiveWire.getAll();
+	const flags = await netFlags();
+	const touchesLive = (segs: Segment[]) => live.some(p => segs.some(s => onSegment(p, s)));
+	const touchesDead = (segs: Segment[]) => dead.pins.some(p => segs.some(s => onSegment(p, s)))
+		|| segs.some(s => s.some(p => dead.boxes.some(b => within(p, b))));
+
+	// 1. 线按连通分串
+	const groups: ISCH_PrimitiveWire[][] = [];
+	const seen = new Set<ISCH_PrimitiveWire>();
+	for (const w of wires) {
+		if (seen.has(w))
+			continue;
+		const group = [w];
+		seen.add(w);
+		for (let i = 0; i < group.length; i++) {
+			for (const v of wires) {
+				if (!seen.has(v) && joined(group[i]!, v)) {
+					seen.add(v);
+					group.push(v);
+				}
+			}
+		}
+		groups.push(group);
+	}
+	const doomedWires = new Set<ISCH_PrimitiveWire>();
+	for (const group of groups) {
+		const segs = group.flatMap(segmentsOf);
+		if (!touchesLive(segs) && touchesDead(segs))
+			group.forEach(w => doomedWires.add(w));
+	}
+
+	const liveBoxes: Box[] = [];
+	for (const part of await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, false)) {
+		const box = await boxOf(part.getState_PrimitiveId());
+		if (box)
+			liveBoxes.push(box);
+	}
+	const emptyFrames: Array<{ api: 'polygon' | 'rectangle'; id: string; box: Box }> = [];
+	for (const [api, ids] of [
+		['polygon', await eda.sch_PrimitivePolygon.getAllPrimitiveId().catch(() => [])],
+		['rectangle', await eda.sch_PrimitiveRectangle.getAllPrimitiveId().catch(() => [])],
+	] as const) {
+		for (const id of ids) {
+			const box = await boxOf(id);
+			if (box && dead.boxes.some(b => within(center(b), box)) && !liveBoxes.some(b => within(center(b), box)))
+				emptyFrames.push({ api, id, box });
+		}
+	}
+	const inFrame = (p: Point) => emptyFrames.some(f => within(p, f.box));
+	for (const group of groups) {
+		const segs = group.flatMap(segmentsOf);
+		if (!touchesLive(segs) && segs.every(s => s.every(inFrame)))
+			group.forEach(w => doomedWires.add(w));
+	}
+	const texts: string[] = [];
+	for (const id of emptyFrames.length ? await eda.sch_PrimitiveText.getAllPrimitiveId().catch(() => []) : []) {
+		const box = await boxOf(id);
+		if (box && inFrame(center(box)))
+			texts.push(id);
+	}
+
+	const doomedSegs = [...doomedWires].flatMap(segmentsOf);
+	const doomedFlags = flags.filter((f) => {
+		const at: Point = [f.getState_X(), f.getState_Y()];
+		const wired = wires.some(w => !doomedWires.has(w) && segmentsOf(w).some(s => onSegment(at, s)));
+		const onLive = live.some(p => p[0] === at[0] && p[1] === at[1]);
+		return !onLive && !wired && (doomedSegs.some(s => onSegment(at, s)) || dead.pins.some(p => p[0] === at[0] && p[1] === at[1]) || inFrame(at));
+	});
+
+	const left = [
+		...await removeConfirmed(eda.sch_PrimitiveWire, [...doomedWires].map(w => w.getState_PrimitiveId()), () => eda.sch_PrimitiveWire.getAllPrimitiveId(), '残线'),
+		...await removeConfirmed(eda.sch_PrimitiveComponent, doomedFlags.map(f => f.getState_PrimitiveId()), () => eda.sch_PrimitiveComponent.getAllPrimitiveId(undefined, false), '残留符号'),
+		...await removeConfirmed(eda.sch_PrimitiveText, texts, () => eda.sch_PrimitiveText.getAllPrimitiveId(), '块名'),
+		...await removeConfirmed(eda.sch_PrimitivePolygon, emptyFrames.filter(f => f.api === 'polygon').map(f => f.id), () => eda.sch_PrimitivePolygon.getAllPrimitiveId(), '块框'),
+		...await removeConfirmed(eda.sch_PrimitiveRectangle, emptyFrames.filter(f => f.api === 'rectangle').map(f => f.id), () => eda.sch_PrimitiveRectangle.getAllPrimitiveId(), '块框'),
+	];
+	if (left.length)
+		throw new Error(`器件删掉了，但还有 ${left.length} 处残线、符号或空框删不掉，请在画布上手动清理`);
 }
