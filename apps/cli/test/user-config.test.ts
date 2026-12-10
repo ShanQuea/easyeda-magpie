@@ -10,7 +10,7 @@ import { tools } from '@jlc-magpie/agent';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startConfigServer } from '../src/config-server';
 import { buildTeam, chooseDesigner, formatTeam, vendorOf } from '../src/roles';
-import { maskKey, publicConfig, readUserConfig, resolveRole, restoreKeys, setRoleEffort, setRoleModel, validateConfig, writeUserConfig } from '../src/user-config';
+import { maskKey, ownPartsText, publicConfig, readUserConfig, resolveRole, restoreKeys, setRoleEffort, setRoleModel, validateConfig, writeUserConfig } from '../src/user-config';
 
 const KEY = 'sk-test-1234567890abcdef';
 
@@ -368,5 +368,67 @@ describe('角色落地', () => {
 	it('同一家厂商按主机名认', () => {
 		expect(vendorOf({ kind: 'openai', baseUrl: 'https://api.deepseek.com/v1' })).toBe(vendorOf({ kind: 'openai', baseUrl: 'https://deepseek.com/beta' }));
 		expect(vendorOf({ kind: 'anthropic' })).not.toBe(vendorOf({ kind: 'openai' }));
+	});
+});
+
+describe('我的料', () => {
+	it('校验并规整：编号大写、去重、数量是整数；乱填的编号报错', () => {
+		const config = validateConfig({ parts: { items: [{ lcsc: 'c8734', mpn: 'STM32F103C8T6', qty: '10', note: ' 有一卷 ' }, { lcsc: 'C8734' }], notes: '阻容优先 0603' } });
+		expect(config.parts).toEqual({ items: [{ lcsc: 'C8734', mpn: 'STM32F103C8T6', qty: 10, note: '有一卷' }], notes: '阻容优先 0603' });
+		expect(() => validateConfig({ parts: { items: [{ lcsc: 'TP4056' }] } })).toThrow('立创编号');
+		expect(() => validateConfig({ parts: { items: [{ lcsc: 'C1', qty: -1 }] } })).toThrow('整数');
+		expect(validateConfig({ parts: { items: [] } }).parts).toBeUndefined();
+	});
+
+	it('给 AI 的清单一行一颗，带数量、备注和选型偏好', () => {
+		expect(ownPartsText({ items: [{ lcsc: 'C16581', mpn: 'TP4056', package: 'ESOP-8', qty: 20, note: '优先用' }], notes: 'LED 用 0805' }))
+			.toBe('- C16581 TP4056 (ESOP-8) · 手上 20 个 · 优先用\n\n选型偏好：\nLED 用 0805');
+	});
+
+	it('配置页按型号搜嘉立创，立创编号走精确查找；只发关键词', async () => {
+		const asked: string[] = [];
+		const part = { lcsc: 'C16581', mpn: 'TP4056', manufacturer: 'TOPPOWER', partClass: 'extended' as const, stock: 1200, package: 'ESOP-8', attrs: {} };
+		const server = await startConfigServer({
+			path,
+			transport: async () => ({ status: 200, body: '{}' }),
+			catalog: () => ({
+				source: 'fake',
+				hasStock: true,
+				lookup: async (codes) => {
+					asked.push(`lookup ${codes.join(',')}`);
+					return new Map(codes.includes('C16581') ? [['C16581', part]] : []);
+				},
+				search: async (keyword) => {
+					asked.push(`search ${keyword}`);
+					return [part];
+				},
+				searchBasic: async () => [],
+			}),
+		});
+		try {
+			const byName = await call(server, 'POST', '/api/parts/search', { body: { keyword: 'TP4056' } });
+			expect(byName.status).toBe(200);
+			expect(byName.body).toEqual({ source: 'fake', hasStock: true, parts: [{ lcsc: 'C16581', mpn: 'TP4056', manufacturer: 'TOPPOWER', package: 'ESOP-8', partClass: 'extended', stock: 1200 }] });
+			expect((await call(server, 'POST', '/api/parts/search', { body: { keyword: 'c16581' } })).body.parts).toHaveLength(1);
+			expect(asked).toEqual(['search TP4056', 'lookup C16581']);
+			expect((await call(server, 'POST', '/api/parts/search', { body: { keyword: ' ' } })).status).toBe(400);
+		}
+		finally {
+			await server.close();
+		}
+	});
+
+	it('配置页脚本能解析，带「我的料」一节', async () => {
+		const server = await startConfigServer({ path, transport: async () => ({ status: 200, body: '{}' }) });
+		try {
+			const page = await call(server, 'GET', `/?t=${server.token}`, { token: null });
+			const script = page.text.match(/<script>([\s\S]*)<\/script>/)![1]!;
+			expect(() => new Script(script)).not.toThrow();
+			expect(page.text).toContain('/api/parts/search');
+			expect(page.text).toContain('navParts');
+		}
+		finally {
+			await server.close();
+		}
 	});
 });

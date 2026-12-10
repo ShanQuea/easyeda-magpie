@@ -1,4 +1,5 @@
 import type { Channel, Transport } from '@jlc-magpie/agent';
+import type { Catalog, CatalogPart } from '@jlc-magpie/catalog';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { EnvReport, LcedaCandidate } from './detect';
@@ -10,6 +11,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import process from 'node:process';
 import { channelConfig, createProvider, PRESETS, ROLES } from '@jlc-magpie/agent';
+import { defaultCatalog } from '@jlc-magpie/catalog';
 import { VERSION } from '@jlc-magpie/core';
 import { CONFIG_PAGE } from './config-page';
 import { detectEnvironment, nodeDeps, verifyLceda } from './detect';
@@ -39,6 +41,7 @@ export interface ConfigServerOptions {
 	/** 扫描运行环境，测试里换成假的 */
 	detect?: (configured?: string) => Promise<EnvReport>;
 	verify?: (path: string) => Promise<LcedaCandidate>;
+	catalog?: (transport: Transport) => Catalog;
 }
 
 const MAX_BODY = 1 << 20;
@@ -189,6 +192,29 @@ export async function startConfigServer(options: ConfigServerOptions): Promise<C
 					writeProjectMemory(path, p.memory, options.home);
 			}
 			return memoryView();
+		}
+		if (route === '/api/parts/search') {
+			const keyword = typeof body?.keyword === 'string' ? body.keyword.trim() : '';
+			if (!keyword)
+				throw new HttpError(400, '先输入型号或立创编号');
+			if (keyword.length > 80)
+				throw new HttpError(400, '关键词太长');
+			const transport = (await networkFor(proxyFrom(body?.proxy))).transport();
+			const catalog = (options.catalog ?? defaultCatalog)((url, init) => transport(url, { method: 'POST', ...init }));
+			try {
+				const code = /^C\d+$/i.test(keyword) ? keyword.toUpperCase() : '';
+				const found: CatalogPart[] = code
+					? [...(await withTimeout(catalog.lookup([code]), options.timeout ?? 20_000)).values()]
+					: await withTimeout(catalog.search?.(keyword) ?? Promise.resolve([]), options.timeout ?? 20_000);
+				return {
+					source: catalog.source,
+					hasStock: catalog.hasStock,
+					parts: found.slice(0, 25).map(p => ({ lcsc: p.lcsc, mpn: p.mpn, manufacturer: p.manufacturer, package: p.package, partClass: p.partClass, stock: p.stock, price: p.price })),
+				};
+			}
+			catch (error) {
+				throw new HttpError(502, `查不到嘉立创：${message(error)}`);
+			}
 		}
 		if (route === '/api/env/scan')
 			return { env: await scan(true) };

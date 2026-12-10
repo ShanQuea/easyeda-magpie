@@ -49,6 +49,10 @@ export function lcedaCatalog(transport: Transport, { concurrency = 4 } = {}): Ca
 			return result;
 		},
 
+		async search(keyword) {
+			return (await query(keyword, 25)).map(toPart).filter((p): p is CatalogPart => !!p);
+		},
+
 		// 没有按库分类筛的参数，多拿一页自己挑
 		searchBasic(keyword) {
 			if (!searches.has(keyword))
@@ -109,6 +113,7 @@ export function withFallback(primary: Catalog, fallback: Catalog): Catalog {
 		get hasStock() { return active.hasStock; },
 		lookup: codes => run(c => c.lookup(codes)),
 		searchBasic: keyword => run(c => c.searchBasic(keyword)),
+		search: keyword => run(c => c.search?.(keyword) ?? Promise.resolve([])),
 	};
 }
 

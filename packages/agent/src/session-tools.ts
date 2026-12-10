@@ -45,8 +45,10 @@ function capped(text: string): string {
 	return t.length <= MEMORY_MAX_CHARS ? t : `${t.slice(0, MEMORY_MAX_CHARS)}\n[truncated: memory exceeds ${MEMORY_MAX_CHARS} characters]`;
 }
 
-export function memoryPrompt(memory: { team?: string; project?: string } | undefined, canRemember: boolean): string {
+export function memoryPrompt(memory: { team?: string; project?: string; parts?: string } | undefined, canRemember: boolean): string {
 	const parts: string[] = [];
+	if (memory?.parts?.trim())
+		parts.push(`The user's own parts list (parts they have on hand or prefer, and their selection preferences). Prefer these whenever one fits the job; they need no JLCPCB stock check because the user supplies them, and search_parts marks them with userParts:\n${capped(memory.parts)}`);
 	if (memory?.team?.trim())
 		parts.push(`Team rules — follow unless the user overrides in this conversation:\n${capped(memory.team)}`);
 	if (memory?.project?.trim())

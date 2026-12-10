@@ -41,6 +41,7 @@ export interface MfgOptions {
 	/** 宿主查到的生命周期，按立创编号 */
 	lifecycle?: Record<string, { status: PartLifecycle; evidence?: string }>;
 	silk?: SilkText[];
+	userSupplied?: string[];
 }
 
 export interface CostSuggestion {
@@ -566,10 +567,13 @@ function checkBom(ctx: Ctx, snapshot: Snapshot, assembly: Assembly, options: Mfg
 	const out: string[] = [];
 	const low: string[] = [];
 	const lifecycle: string[] = [];
+	const own: string[] = [];
 	for (const [lcsc, members] of groups) {
 		const first = members[0]!;
 		const need = members.length * quantity;
-		if (first.supply && !first.supply.found)
+		if (options.userSupplied?.includes(lcsc) && (first.supply?.found === false || first.supply?.stock === 0))
+			own.push(`${lcsc} (${members.map(m => m.ref).join(',')})`);
+		else if (first.supply && !first.supply.found)
 			missing.push(`${lcsc} (${members.map(m => m.ref).join(',')})`);
 		else if (first.supply?.stock === 0)
 			out.push(`${lcsc} (${members.map(m => m.ref).join(',')})`);
@@ -584,6 +588,8 @@ function checkBom(ctx: Ctx, snapshot: Snapshot, assembly: Assembly, options: Mfg
 		ctx.findings.push({ id: 'bom-missing', severity: 'error', category: 'bom', message: t(ctx, `嘉立创贴片库查不到：${missing.join('；')}`, `Not listed by JLC for assembly: ${missing.join('; ')}`), verified: true });
 	if (out.length)
 		ctx.findings.push({ id: 'bom-out', severity: 'error', category: 'bom', message: t(ctx, `缺货：${out.join('；')}`, `Out of stock: ${out.join('; ')}`), verified: true });
+	if (own.length)
+		ctx.findings.push({ id: 'bom-user-supplied', severity: 'info', category: 'bom', message: t(ctx, `嘉立创贴不了、用户说自己买来焊：${own.join('；')}`, `Not assembled by JLC, supplied and soldered by the user: ${own.join('; ')}`), verified: true });
 	if (low.length)
 		ctx.findings.push({ id: 'bom-low', severity: 'warning', category: 'bom', message: t(ctx, `库存不够做 ${quantity} 块：${low.join('；')}`, `Not enough stock for ${quantity} boards: ${low.join('; ')}`), verified: true });
 	if (lifecycle.length)

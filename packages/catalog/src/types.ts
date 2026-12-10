@@ -21,6 +21,7 @@ export interface Catalog {
 	/** 查不到的编号不在结果里 */
 	lookup: (lcsc: string[]) => Promise<Map<string, CatalogPart>>;
 	searchBasic: (keyword: string) => Promise<CatalogPart[]>;
+	search?: (keyword: string) => Promise<CatalogPart[]>;
 }
 
 export type Transport = (url: string, init: { headers: Record<string, string>; body: string }) => Promise<{ status: number; body: string }>;

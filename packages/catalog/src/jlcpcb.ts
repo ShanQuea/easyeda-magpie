@@ -48,6 +48,10 @@ export function jlcpcbCatalog(transport: Transport, { concurrency = 4 } = {}): C
 			return result;
 		},
 
+		async search(keyword) {
+			return (await query({ keyword, pageSize: 25 })).map(toPart).filter((p): p is CatalogPart => !!p);
+		},
+
 		searchBasic(keyword) {
 			if (!searches.has(keyword))
 				searches.set(keyword, query({ keyword, componentLibraryType: 'base', pageSize: 50 }).then(list => list.map(toPart).filter((p): p is CatalogPart => !!p)));

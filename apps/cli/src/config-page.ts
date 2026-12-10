@@ -285,7 +285,14 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 	var TEXT = {
 		zh: {
 			title: '灵鹊 · 设置', brandSub: '嘉立创EDA 设计助手', pageTitle: '设置', pageSub: '模型渠道、团队角色和运行环境。保存后，正在运行的 magpie agent 从下一个任务起生效。',
-			navChannels: '渠道', navRoles: '角色卡', navEnv: '运行环境', navMemory: '记忆与规范', navAbout: '关于',
+			navChannels: '渠道', navRoles: '角色卡', navEnv: '运行环境', navMemory: '记忆与规范', navParts: '我的料', navAbout: '关于',
+			partsTitle: '我的料', partsDesc: '手上有的、想优先用的器件，和你的选型偏好。每次对话都带给 AI：选型时优先用这些，过库存关时也不会再问你（默认你自己备料）。',
+			partsSearchHint: '输入型号或立创编号，如 TP4056、AO3400A、C8734', partsSearch: '搜嘉立创', partsSearching: '正在查…', partsAdd: '加入', partsAdded: '已在我的料',
+			partsNoResult: '没搜到，换个型号写法试试', partsSourceStock: '数据来自 {0}，库存是嘉立创贴片仓库的', partsSourceRef: '数据来自 {0}，库存不是贴片仓库的，仅供参考',
+			partsMine: '我登记的料', partsEmpty: '还没有登记的料。上面搜型号，点「加入」。', partsQty: '数量', partsNote: '备注，如：有一卷、优先用', partsRemove: '移除',
+			partsStockN: '贴片库存 {0}', partsStockOut: '贴片缺货',
+			partsNotes: '选型偏好', partsNotesHint: '例如：阻容优先 0603 基础库；LDO 优先 AMS1117；不用 BGA；LED 用 0805',
+			clsBasic: '基础库', clsPreferred: '优选库', clsExtended: '扩展库',
 			memTitle: '记忆与规范', memDesc: '每次对话都会带给 AI。团队规范对所有工程生效；工程记忆只对选中的工程生效。AI 用 remember 记下的也写在这里。',
 			memTeam: '团队规范', memTeamHint: '例如：去耦电容紧贴电源脚、过孔不打在焊盘上、丝印字高不小于 0.8mm', memProject: '工程记忆', memProjectHint: '这个工程的偏好和已经定下的决定',
 			memShared: '工程共享规范', memSharedHint: '工程目录里的 .magpie/memory.md，随工程提交给大家用；和个人笔记冲突时以它为准（这里只读）', memNoProject: '还没有记过东西的工程；打开过的工程会出现在这里',
@@ -326,7 +333,14 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 		},
 		en: {
 			title: 'Magpie · Settings', brandSub: 'EasyEDA design assistant', pageTitle: 'Settings', pageSub: 'Model channels, team roles and runtime. A running magpie agent picks up saved changes from its next task.',
-			navChannels: 'Channels', navRoles: 'Roles', navEnv: 'Runtime', navMemory: 'Memory & rules', navAbout: 'About',
+			navChannels: 'Channels', navRoles: 'Roles', navEnv: 'Runtime', navMemory: 'Memory & rules', navParts: 'My parts', navAbout: 'About',
+			partsTitle: 'My parts', partsDesc: 'Parts you have on hand or want to use first, plus your selection preferences. Sent to the AI every conversation: it prefers these when selecting, and does not ask about their stock (you supply them).',
+			partsSearchHint: 'Part number or LCSC code, e.g. TP4056, AO3400A, C8734', partsSearch: 'Search JLC', partsSearching: 'Searching…', partsAdd: 'Add', partsAdded: 'In my parts',
+			partsNoResult: 'Nothing found; try another spelling', partsSourceStock: 'From {0}; stock is JLCPCB assembly stock', partsSourceRef: 'From {0}; stock is not assembly stock, for reference only',
+			partsMine: 'My registered parts', partsEmpty: 'No parts yet. Search above and click Add.', partsQty: 'Qty', partsNote: 'Note, e.g. have a reel, use first', partsRemove: 'Remove',
+			partsStockN: 'stock {0}', partsStockOut: 'out of stock',
+			partsNotes: 'Selection preferences', partsNotesHint: 'e.g. passives 0603 basic library first; LDO AMS1117; no BGA; LEDs 0805',
+			clsBasic: 'Basic', clsPreferred: 'Preferred', clsExtended: 'Extended',
 			memTitle: 'Memory & rules', memDesc: 'Sent to the AI with every conversation. Team rules apply to every project; project memory only to the selected one. What the AI saves with remember lands here too.',
 			memTeam: 'Team rules', memTeamHint: 'e.g. decoupling caps next to power pins, no vias in pads, silkscreen text at least 0.8mm', memProject: 'Project memory', memProjectHint: 'Preferences and decisions for this project',
 			memShared: 'Shared project rules', memSharedHint: '.magpie/memory.md in the project folder, committed with the project; wins over personal notes (read-only here)', memNoProject: 'No projects with memory yet; projects you open show up here',
@@ -375,6 +389,7 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 
 	// ---------- 图标（简单线条） ----------
 	var ICONS = {
+		box: '<path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/>',
 		plug: '<path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/>',
 		users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/>',
 		cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/>',
@@ -520,11 +535,15 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 			out.proxy = config.proxy;
 		if (config.checkpoints)
 			out.checkpoints = config.checkpoints;
+		if (config.parts && (config.parts.items.length || config.parts.notes))
+			out.parts = config.parts;
 		return out;
 	}
 	function adopt(next) {
 		config = next;
 		config.roles = config.roles || {};
+		config.parts = config.parts || { items: [] };
+		config.parts.items = config.parts.items || [];
 		config.channels.forEach(function (c) {
 			c.savedKey = c.apiKey || undefined;
 			c.apiKey = '';
@@ -610,7 +629,7 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 	}
 
 	// ---------- 导航 ----------
-	var SECTIONS = [['channels', 'navChannels', 'plug'], ['roles', 'navRoles', 'users'], ['env', 'navEnv', 'cpu'], ['memory', 'navMemory', 'book'], ['about', 'navAbout', 'info']];
+	var SECTIONS = [['channels', 'navChannels', 'plug'], ['roles', 'navRoles', 'users'], ['env', 'navEnv', 'cpu'], ['memory', 'navMemory', 'book'], ['parts', 'navParts', 'box'], ['about', 'navAbout', 'info']];
 	var theme = 'system';
 	try { theme = localStorage.getItem('magpie-theme') || 'system'; }
 	catch (e) {}
@@ -664,6 +683,7 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 			h('section', { class: 'block', id: 'roles' }),
 			h('section', { class: 'block', id: 'env' }),
 			h('section', { class: 'block', id: 'memory' }),
+			h('section', { class: 'block', id: 'parts' }),
 			h('section', { class: 'block', id: 'about' }),
 		);
 	}
@@ -674,6 +694,7 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 		renderRoles();
 		renderEnv();
 		renderMemory();
+		renderParts();
 		renderAbout();
 		renderBar();
 		markNav();
@@ -1447,6 +1468,127 @@ table.cmds code { background: var(--surface-2); border: 1px solid var(--border);
 						h('pre', { class: 'mono', style: 'margin:0;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);white-space:pre-wrap;max-height:200px;overflow:auto' }, project.shared)) : null));
 		}
 		fill(box, blockHead('memTitle', 'memDesc'), teamCard, projectCard);
+	}
+
+	// ---------- 我的料 ----------
+	var ps = { keyword: '', busy: false, results: null, error: '', source: '', hasStock: false };
+	async function searchParts() {
+		var keyword = ps.keyword.trim();
+		if (!keyword || ps.busy)
+			return;
+		ps.busy = true;
+		ps.error = '';
+		renderParts();
+		try {
+			var r = await api('/api/parts/search', { keyword: keyword, proxy: config.proxy || null });
+			ps.results = r.parts || [];
+			ps.source = r.source || '';
+			ps.hasStock = !!r.hasStock;
+		}
+		catch (e) {
+			ps.results = null;
+			ps.error = e.message;
+		}
+		ps.busy = false;
+		renderParts();
+	}
+	function mine(lcsc) { return config.parts.items.find(function (p) { return p.lcsc === lcsc; }); }
+	function addPart(p) {
+		if (mine(p.lcsc))
+			return;
+		var item = { lcsc: p.lcsc };
+		if (p.mpn)
+			item.mpn = p.mpn;
+		if (p.package)
+			item.package = p.package;
+		config.parts.items.push(item);
+		renderParts();
+		changed();
+	}
+	function partLine(p) {
+		var cls = { basic: t('clsBasic'), preferred: t('clsPreferred'), extended: t('clsExtended') }[p.partClass] || '';
+		var stock = p.stock === undefined || p.stock === null ? '' : p.stock > 0 ? t('partsStockN', p.stock) : t('partsStockOut');
+		return [
+			h('span', { class: 'id mono' }, p.lcsc),
+			p.mpn ? h('span', { class: 'nm', style: 'font-weight:500' }, p.mpn) : null,
+			p.manufacturer ? h('span', { class: 'sub' }, p.manufacturer) : null,
+			p.package ? h('span', { class: 'badge' }, p.package) : null,
+			cls ? h('span', { class: 'badge' + (p.partClass === 'basic' ? ' accent' : '') }, cls) : null,
+			stock ? h('span', { class: 'badge ' + (p.stock > 0 ? 'ok' : 'err') }, stock) : null,
+		];
+	}
+	function renderParts() {
+		var box = $('parts');
+		if (!box)
+			return;
+		var input = h('input', { class: 'input', type: 'search', placeholder: t('partsSearchHint'), value: ps.keyword, oninput: function (e) { ps.keyword = e.target.value; }, onkeydown: function (e) {
+			if (e.key === 'Enter')
+				searchParts();
+		} });
+		var results = null;
+		if (ps.error) {
+			results = h('div', { class: 'result err', style: 'margin-top:12px' }, ps.error);
+		}
+		else if (ps.results) {
+			results = h('div', { style: 'margin-top:12px' },
+				h('div', { class: 'models' }, ps.results.length
+					? ps.results.map(function (p) {
+						var have = !!mine(p.lcsc);
+						return h('div', { class: 'model-row' }, partLine(p), h('span', { class: 'spacer' }),
+							button(have ? t('partsAdded') : t('partsAdd'), { cls: 'sm' + (have ? ' ghost' : ''), icon: have ? 'check' : 'plus', disabled: have, onclick: function () { addPart(p); } }));
+					})
+					: h('div', { class: 'empty' }, t('partsNoResult'))),
+				ps.source ? h('div', { class: 'msg hint', style: 'margin-top:6px' }, t(ps.hasStock ? 'partsSourceStock' : 'partsSourceRef', ps.source)) : null);
+		}
+		var searchCard = h('div', { class: 'card' },
+			h('div', { class: 'card-body' },
+				h('div', { class: 'toolbar' },
+					h('div', { class: 'search', style: 'flex:1 1 260px' }, icon('search'), input),
+					button(ps.busy ? t('partsSearching') : t('partsSearch'), { cls: 'primary', busy: ps.busy, icon: 'search', onclick: searchParts })),
+				results));
+		var items = config.parts.items;
+		var list = h('div', { class: 'models' }, items.length
+			? items.map(function (p) {
+				return h('div', { class: 'model-row', style: 'flex-wrap:wrap;row-gap:6px' }, partLine(p), h('span', { class: 'spacer' }),
+					h('input', { 'class': 'input', 'type': 'number', 'min': '0', 'step': '1', 'placeholder': t('partsQty'), 'aria-label': t('partsQty'), 'value': p.qty === undefined ? '' : String(p.qty), 'style': 'width:80px', 'oninput': function (e) {
+						var v = e.target.value.trim();
+						if (v === '')
+							delete p.qty;
+						else if (/^\d+$/.test(v))
+							p.qty = Number(v);
+						changed();
+					} }),
+					h('input', { 'class': 'input', 'type': 'text', 'placeholder': t('partsNote'), 'aria-label': t('partsNote'), 'value': p.note || '', 'maxlength': '200', 'style': 'flex:1 1 160px;width:auto;min-width:120px', 'oninput': function (e) {
+						if (e.target.value.trim())
+							p.note = e.target.value;
+						else
+							delete p.note;
+						changed();
+					} }),
+					button('', { cls: 'ghost sm', icon: 'trash', title: t('partsRemove'), aria: t('partsRemove'), onclick: function () {
+						config.parts.items = config.parts.items.filter(function (x) { return x !== p; });
+						renderParts();
+						changed();
+					} }));
+			})
+			: h('div', { class: 'empty' }, t('partsEmpty')));
+		var mineCard = h('div', { class: 'card' },
+			h('div', { class: 'card-head' }, h('span', { class: 'role-icon', style: 'width:32px;height:32px' }, icon('box')),
+				h('div', { class: 'main' }, h('div', { class: 'card-title' }, t('partsMine')), h('div', { class: 'sub' }, String(items.length)))),
+			h('div', { class: 'card-body' }, list));
+		var notes = h('textarea', { class: 'input', rows: 5, maxlength: '4000', placeholder: t('partsNotesHint'), style: 'height:auto;min-height:110px;padding:8px;resize:vertical;line-height:1.6;font-family:inherit', oninput: function (e) {
+			if (e.target.value.trim())
+				config.parts.notes = e.target.value;
+			else
+				delete config.parts.notes;
+			changed();
+		} });
+		notes.value = config.parts.notes || '';
+		var notesCard = h('div', { class: 'card' },
+			h('div', { class: 'card-head' }, h('span', { class: 'role-icon', style: 'width:32px;height:32px' }, icon('pen')),
+				h('div', { class: 'main' }, h('div', { class: 'card-title' }, t('partsNotes')))),
+			h('div', { class: 'card-body' }, notes));
+		fill(box, blockHead('partsTitle', 'partsDesc'), searchCard, mineCard, notesCard);
 	}
 
 	// ---------- 关于 ----------

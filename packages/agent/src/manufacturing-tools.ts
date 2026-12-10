@@ -10,6 +10,7 @@ import { checkManufacturing } from './manufacturing-check';
 import { decodeEdaText, fromBase64, jlcBom, jlcCpl, silkLabels, toBase64 } from './manufacturing-files';
 import { findMcus, pinMap } from './pin-map';
 import { needsLifecycleReview, partLifecycle } from './selection';
+import { userSupplied } from './stock';
 
 const str = (description: string) => ({ type: 'string', description });
 const ASSEMBLY: Assembly[] = ['none', 'economic', 'standard'];
@@ -62,6 +63,7 @@ export async function runManufacturingCheck(ctx: ToolContext, input: Record<stri
 		maskColor: ['green', 'black', 'white', 'other'].includes(String(input.maskColor)) ? input.maskColor as MfgOptions['maskColor'] : undefined,
 		silk,
 		lifecycle,
+		userSupplied: [...userSupplied(ctx.workspace)],
 	});
 }
 
