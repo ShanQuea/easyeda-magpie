@@ -69,6 +69,7 @@ export interface DesignRules {
 export interface Board {
 	/** 板框包围盒，没画板框时为空 */
 	outline?: [number, number, number, number];
+	outlineShape?: Array<[number, number]>;
 	/** 铜层，从上到下 */
 	copperLayers: CopperLayer[];
 	layerIds?: Partial<Record<CopperLayer, number>>;

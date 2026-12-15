@@ -967,13 +967,14 @@ export function withMoves(board: Board, moves: Array<{ ref: string; x: number; y
 			const t = turn(shape, m.angle - c.angle);
 			const dx = m.x - t.x;
 			const dy = m.y - t.y;
+			const body = (!flipped && turnBody(shape.body, c.x, c.y, c.angle, m.angle)) || t.body;
 			return {
 				...c,
 				x: m.x,
 				y: m.y,
 				angle: m.angle,
 				side,
-				body: [t.body[0] + dx, t.body[1] + dy, t.body[2] + dx, t.body[3] + dy],
+				body: [body[0] + dx, body[1] + dy, body[2] + dx, body[3] + dy],
 				pads: t.pads.map(p => ({ ...p, x: p.x + dx, y: p.y + dy, polygon: p.polygon?.map(([x, y]) => [x + dx, y + dy] as [number, number]) })),
 				...c.holes && { holes: c.holes.map((hole) => {
 					const rotated = turn({ ...shape, body: mirrorBox(hole), pads: [] }, m.angle - c.angle).body;
@@ -982,6 +983,32 @@ export function withMoves(board: Board, moves: Array<{ ref: string; x: number; y
 			};
 		}),
 	};
+}
+
+export function turnBody(body: Box, ox: number, oy: number, from: number, to: number): Box | undefined {
+	const a = (from * Math.PI) / 180;
+	const c = Math.abs(Math.cos(a));
+	const s = Math.abs(Math.sin(a));
+	const den = c * c - s * s;
+	if (Math.abs(den) < 0.2)
+		return undefined;
+	const W = body[2] - body[0];
+	const H = body[3] - body[1];
+	const w = (W * c - H * s) / den;
+	const h = (H * c - W * s) / den;
+	if (!(w > 0 && h > 0))
+		return undefined;
+	const d = ((to - from) * Math.PI) / 180;
+	const cx = (body[0] + body[2]) / 2 - ox;
+	const cy = (body[1] + body[3]) / 2 - oy;
+	const nx = ox + cx * Math.cos(d) - cy * Math.sin(d);
+	const ny = oy + cx * Math.sin(d) + cy * Math.cos(d);
+	const b = (to * Math.PI) / 180;
+	const C = Math.abs(Math.cos(b));
+	const S = Math.abs(Math.sin(b));
+	const nw = w * C + h * S;
+	const nh = w * S + h * C;
+	return [nx - nw / 2, ny - nh / 2, nx + nw / 2, ny + nh / 2];
 }
 
 function ring(c: { x: number; y: number }, r: number, step: number): Array<[number, number]> {

@@ -1,0 +1,105 @@
+{
+	"id": "interface.level-shift-5v",
+	"version": "0.1.0",
+	"category": "interface",
+	"status": "community",
+	"name": {
+		"zh": "3.3V→5V 电平转换",
+		"en": "3.3 V to 5 V level shifter"
+	},
+	"summary": {
+		"zh": "把主控 3.3V 的信号抬到 5V，5V 供电的彩灯才能稳定认出来",
+		"en": "Lifts a 3.3 V signal to 5 V so 5 V LEDs read it reliably"
+	},
+	"tags": [
+		"电平转换",
+		"level shifter",
+		"ws2812",
+		"5v"
+	],
+	"layout": "horizontal",
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C473338",
+			"role": {
+				"zh": "SN74LV1T125 单路缓冲器（3.3V 输入、5V 输出）",
+				"en": "SN74LV1T125 buffer, 3.3 V in, 5 V out"
+			},
+			"pins": {
+				"A|2": "IN",
+				"Y|4": "OUT",
+				"VCC|5": "VCC",
+				"GND|3": "GND",
+				"OE|~OE|/OE|1": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				4.5,
+				5.5
+			],
+			"current": 0.001
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"IN": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "in",
+			"nets": {
+				"IO": "IN"
+			},
+			"supply": "VCC",
+			"vih": 2.0,
+			"maxInput": 5.5,
+			"label": {
+				"zh": "接主控",
+				"en": "From the MCU"
+			}
+		},
+		"OUT": {
+			"kind": "signal",
+			"protocol": "ws2812",
+			"direction": "out",
+			"nets": {
+				"IO": "OUT"
+			},
+			"supply": "VCC",
+			"label": {
+				"zh": "接彩灯 DIN",
+				"en": "To the LED DIN"
+			},
+			"follows": "IN"
+		}
+	},
+	"notes": [
+		{
+			"zh": "5V 供电时输入门限约 2V，3.3V 信号足够",
+			"en": "At 5 V supply the input threshold is about 2 V, so 3.3 V logic is enough"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	]
+}

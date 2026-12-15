@@ -224,3 +224,16 @@ describe('布局收拾', () => {
 		expect(tidy(true)).toBeLessThanOrEqual(tidy(false));
 	});
 });
+
+describe('withMoves 转任意角度', () => {
+	it('斜着转再转回来，器件外框不会越转越大', () => {
+		const part = { ref: 'D1', x: 10, y: 10, angle: 0, side: 'top', pads: [], body: [8, 9, 12, 11] } as unknown as BoardComponent;
+		const board = { components: [part], copperLayers: ['top', 'bottom'], copperThickness: {}, tracks: [], vias: [], pours: [] } as any;
+		const turned = withMoves(board, [{ ref: 'D1', x: 10, y: 10, angle: 30 }]);
+		const at30 = bodyOf(turned.components[0]!);
+		expect(at30[2] - at30[0]).toBeCloseTo(4 * Math.cos(Math.PI / 6) + 1, 6);
+		expect(at30[3] - at30[1]).toBeCloseTo(2 + 2 * Math.cos(Math.PI / 6), 6);
+		const back = bodyOf(withMoves(turned, [{ ref: 'D1', x: 20, y: 5, angle: 180 }]).components[0]!);
+		expect(back.map(v => Number(v.toFixed(6)))).toEqual([18, 4, 22, 6]);
+	});
+});

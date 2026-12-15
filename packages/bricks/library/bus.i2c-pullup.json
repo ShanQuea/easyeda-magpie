@@ -1,0 +1,74 @@
+{
+	"id": "bus.i2c-pullup",
+	"version": "0.1.0",
+	"category": "interface",
+	"status": "community",
+	"name": {
+		"zh": "I2C 上拉电阻",
+		"en": "I2C pull-up resistors"
+	},
+	"summary": {
+		"zh": "I2C 总线必须有的两颗上拉电阻；规划时没有会自动加上",
+		"en": "The two pull-ups every I2C bus needs; added automatically when missing"
+	},
+	"tags": [
+		"i2c",
+		"上拉"
+	],
+	"layout": "horizontal",
+	"parts": [
+		{
+			"key": "R1",
+			"lcsc": "C25900",
+			"value": "4.7kΩ",
+			"role": {
+				"zh": "SDA 上拉",
+				"en": "SDA pull-up"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "SDA"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25900",
+			"value": "4.7kΩ",
+			"role": {
+				"zh": "SCL 上拉",
+				"en": "SCL pull-up"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "SCL"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				1.8,
+				5.5
+			],
+			"current": 0.0015
+		},
+		"I2C": {
+			"kind": "signal",
+			"protocol": "i2c",
+			"direction": "in",
+			"nets": {
+				"SDA": "SDA",
+				"SCL": "SCL"
+			},
+			"pullups": true
+		}
+	},
+	"notes": [
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	]
+}

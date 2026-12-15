@@ -1,0 +1,117 @@
+{
+	"id": "power.ldo-3v3",
+	"version": "0.1.0",
+	"category": "power",
+	"status": "community",
+	"name": {
+		"zh": "5V 转 3.3V 稳压",
+		"en": "5 V to 3.3 V regulator"
+	},
+	"summary": {
+		"zh": "把 USB 的 5V 降到主控、传感器用的 3.3V，最多约 0.5A",
+		"en": "Turns USB 5 V into 3.3 V for the MCU and sensors, up to about 0.5 A"
+	},
+	"tags": [
+		"ldo",
+		"3.3v",
+		"稳压",
+		"ams1117"
+	],
+	"layout": "horizontal",
+	"parts": [
+		{
+			"key": "C1",
+			"lcsc": "C15850",
+			"value": "10uF 25V",
+			"role": {
+				"zh": "输入电容",
+				"en": "Input capacitor"
+			},
+			"pins": {
+				"1": "VIN",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "U1",
+			"lcsc": "C6186",
+			"role": {
+				"zh": "AMS1117-3.3 稳压芯片（基础库，不加换料费）",
+				"en": "AMS1117-3.3 regulator (basic part, no extra fee)"
+			},
+			"pins": {
+				"VIN|IN|3": "VIN",
+				"GND|ADJ|GND/ADJ|ADJ/GND|1": "GND",
+				"VOUT|OUT|2": "VOUT",
+				"?TAB|4": "VOUT"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C15850",
+			"value": "10uF 25V",
+			"role": {
+				"zh": "输出电容（AMS1117 需要 ≥10uF 才稳定）",
+				"en": "Output capacitor (AMS1117 needs ≥10 µF)"
+			},
+			"pins": {
+				"1": "VOUT",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "输出高频去耦",
+				"en": "Output high-frequency decoupling"
+			},
+			"pins": {
+				"1": "VOUT",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VIN": {
+			"kind": "power-in",
+			"net": "VIN",
+			"voltage": [
+				4.5,
+				12
+			],
+			"current": 0.006,
+			"label": {
+				"zh": "输入 4.5–12V",
+				"en": "Input 4.5–12 V"
+			}
+		},
+		"VOUT": {
+			"kind": "power-out",
+			"net": "VOUT",
+			"voltage": 3.3,
+			"current": 0.5,
+			"from": "VIN",
+			"rail": "3V3",
+			"label": {
+				"zh": "超过 0.5A 芯片会很烫",
+				"en": "Above 0.5 A the regulator runs hot"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		}
+	},
+	"notes": [
+		{
+			"zh": "5V 输入时每 100mA 发热约 0.17W，散热焊盘多铺铜",
+			"en": "At 5 V in, every 100 mA costs about 0.17 W; give the tab generous copper"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	]
+}

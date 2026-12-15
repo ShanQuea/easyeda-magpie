@@ -1,0 +1,288 @@
+{
+	"id": "mcu.esp32-c3-mini",
+	"version": "0.1.0",
+	"category": "mcu",
+	"status": "community",
+	"name": {
+		"zh": "ESP32-C3 主控（WiFi + 蓝牙）",
+		"en": "ESP32-C3 MCU (Wi-Fi + Bluetooth)"
+	},
+	"summary": {
+		"zh": "板子的大脑：能联网、连手机蓝牙，用 USB 直接烧程序，支持 MicroPython",
+		"en": "The brain: Wi-Fi, Bluetooth, flashed straight over USB, runs MicroPython"
+	},
+	"tags": [
+		"esp32",
+		"esp32-c3",
+		"wifi",
+		"bluetooth",
+		"主控",
+		"单片机",
+		"micropython"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C2838502",
+			"role": {
+				"zh": "ESP32-C3-MINI-1 模组（自带天线和 Flash）",
+				"en": "ESP32-C3-MINI-1 module with antenna and flash"
+			},
+			"pins": {
+				"3V3|VDD|VCC": "3V3",
+				"GND": "GND",
+				"EN|CHIP_EN|CHIP_PU": "EN",
+				"IO0|GPIO0": "IO0",
+				"IO1|GPIO1": "IO1",
+				"IO2|GPIO2": "IO2",
+				"IO3|GPIO3": "IO3",
+				"IO4|GPIO4": "IO4",
+				"IO5|GPIO5": "IO5",
+				"IO6|GPIO6": "IO6",
+				"IO7|GPIO7": "IO7",
+				"IO8|GPIO8": "IO8",
+				"IO9|GPIO9": "IO9",
+				"IO10|GPIO10": "IO10",
+				"IO18|GPIO18": "IO18",
+				"IO19|GPIO19": "IO19",
+				"IO20|GPIO20|RXD0|U0RXD": "IO20",
+				"IO21|GPIO21|TXD0|U0TXD": "IO21"
+			},
+			"noConnect": [
+				"?NC"
+			]
+		},
+		{
+			"key": "C1",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "电源储能（WiFi 发射时电流大）",
+				"en": "Bulk capacitor for Wi-Fi bursts"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "EN 上拉：上电后芯片开始工作",
+				"en": "EN pull-up so the chip starts"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "EN"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C52923",
+			"value": "1uF",
+			"role": {
+				"zh": "EN 延时：等电源稳了再启动",
+				"en": "EN delay until the supply settles"
+			},
+			"pins": {
+				"1": "EN",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "IO2 上拉（启动配置脚，开机须为高）",
+				"en": "IO2 pull-up (strapping pin, high at boot)"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "IO2"
+			}
+		},
+		{
+			"key": "R3",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "IO8 上拉（启动配置脚，下载模式须为高）",
+				"en": "IO8 pull-up (strapping pin, high for download)"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "IO8"
+			}
+		},
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "BOOT 键：按住再上电进入下载模式",
+				"en": "BOOT button: hold while powering up to enter download mode"
+			},
+			"pins": {
+				"1": "IO9",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		}
+	],
+	"ports": {
+		"3V3": {
+			"kind": "power-in",
+			"net": "3V3",
+			"voltage": [
+				3.0,
+				3.6
+			],
+			"current": 0.35,
+			"label": {
+				"zh": "WiFi 发射峰值约 350mA",
+				"en": "Wi-Fi bursts up to about 350 mA"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"USB": {
+			"kind": "signal",
+			"protocol": "usb",
+			"direction": "bidir",
+			"nets": {
+				"DP": "IO19",
+				"DN": "IO18"
+			},
+			"optional": true,
+			"label": {
+				"zh": "内置 USB 串口/JTAG，接 Type-C 就能烧程序",
+				"en": "Built-in USB serial/JTAG for flashing over Type-C"
+			}
+		},
+		"GPIO": {
+			"kind": "gpio-pool",
+			"supply": "3V3",
+			"vih": {
+				"ratio": 0.75
+			},
+			"maxInput": {
+				"above": 0.3
+			},
+			"anyPin": [
+				"i2c",
+				"uart",
+				"pwm",
+				"spi"
+			],
+			"internalPullup": true,
+			"pins": [
+				{
+					"net": "IO0",
+					"gpio": 0,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "IO1",
+					"gpio": 1,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "IO3",
+					"gpio": 3,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "IO4",
+					"gpio": 4,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "IO5",
+					"gpio": 5
+				},
+				{
+					"net": "IO6",
+					"gpio": 6
+				},
+				{
+					"net": "IO7",
+					"gpio": 7
+				},
+				{
+					"net": "IO10",
+					"gpio": 10
+				},
+				{
+					"net": "IO20",
+					"gpio": 20,
+					"avoid": {
+						"zh": "这是 UART0 接收脚，调试串口要用",
+						"en": "UART0 RX, used by the debug console"
+					}
+				},
+				{
+					"net": "IO21",
+					"gpio": 21,
+					"avoid": {
+						"zh": "这是 UART0 发送脚，开机会输出日志",
+						"en": "UART0 TX, prints the boot log"
+					}
+				}
+			]
+		}
+	},
+	"notes": [
+		{
+			"zh": "模组天线一端要伸出板边，或者天线下方和周围 15mm 不铺铜、不走线",
+			"en": "Let the antenna end overhang the board edge, or keep 15 mm around it free of copper"
+		},
+		{
+			"zh": "IO2、IO8、IO9 是启动配置脚，已在积木里处理，不分给外设",
+			"en": "IO2, IO8 and IO9 are strapping pins handled inside the brick and never given to peripherals"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"loop": "time.sleep_ms(20)"
+		}
+	},
+	"sim": {
+		"model": "esp32-c3"
+	}
+}
