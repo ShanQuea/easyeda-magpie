@@ -1,0 +1,557 @@
+{
+	"id": "mcu.rp2040-min",
+	"version": "0.1.0",
+	"category": "mcu",
+	"status": "community",
+	"name": {
+		"zh": "RP2040 主控（树莓派芯片）",
+		"en": "RP2040 MCU (Raspberry Pi chip)"
+	},
+	"summary": {
+		"zh": "板子的大脑：和树莓派 Pico 同款芯片，USB 拖文件就能烧程序，支持 MicroPython、Arduino、C/C++；网页试玩能直接跑编译好的固件",
+		"en": "The brain: the Raspberry Pi Pico chip, flashed by dropping a file on USB, runs MicroPython, Arduino or C/C++; the play page runs compiled firmware directly"
+	},
+	"tags": [
+		"rp2040",
+		"pico",
+		"树莓派",
+		"主控",
+		"单片机",
+		"micropython",
+		"arduino",
+		"pio"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C2040",
+			"role": {
+				"zh": "RP2040 芯片（双核 133MHz，自己不带 Flash）",
+				"en": "RP2040 chip (dual-core 133 MHz, no built-in flash)"
+			},
+			"pins": {
+				"IOVDD": "3V3",
+				"VREG_IN|VREG_VIN": "3V3",
+				"USB_VDD": "3V3",
+				"ADC_AVDD": "3V3",
+				"DVDD": "1V1",
+				"VREG_VOUT|VREG_OUT": "1V1",
+				"GND|EP|57": "GND",
+				"TESTEN": "GND",
+				"XIN": "XIN",
+				"XOUT": "XOUT",
+				"USB_DP": "USB_DP",
+				"USB_DM": "USB_DM",
+				"QSPI_SS|QSPI_SS_N|QSPI_CSN": "QSPI_SS",
+				"QSPI_SCLK": "QSPI_SCLK",
+				"QSPI_SD0": "QSPI_SD0",
+				"QSPI_SD1": "QSPI_SD1",
+				"QSPI_SD2": "QSPI_SD2",
+				"QSPI_SD3": "QSPI_SD3",
+				"GPIO0": "GPIO0",
+				"GPIO1": "GPIO1",
+				"GPIO2": "GPIO2",
+				"GPIO3": "GPIO3",
+				"GPIO4": "GPIO4",
+				"GPIO5": "GPIO5",
+				"GPIO6": "GPIO6",
+				"GPIO7": "GPIO7",
+				"GPIO8": "GPIO8",
+				"GPIO9": "GPIO9",
+				"GPIO10": "GPIO10",
+				"GPIO11": "GPIO11",
+				"GPIO12": "GPIO12",
+				"GPIO13": "GPIO13",
+				"GPIO14": "GPIO14",
+				"GPIO15": "GPIO15",
+				"GPIO16": "GPIO16",
+				"GPIO17": "GPIO17",
+				"GPIO18": "GPIO18",
+				"GPIO19": "GPIO19",
+				"GPIO20": "GPIO20",
+				"GPIO21": "GPIO21",
+				"GPIO22": "GPIO22",
+				"GPIO23": "GPIO23",
+				"GPIO24": "GPIO24",
+				"GPIO25": "GPIO25",
+				"GPIO26|GPIO26_ADC0|GPIO26/ADC0": "GPIO26",
+				"GPIO27|GPIO27_ADC1|GPIO27/ADC1": "GPIO27",
+				"GPIO28|GPIO28_ADC2|GPIO28/ADC2": "GPIO28",
+				"GPIO29|GPIO29_ADC3|GPIO29/ADC3": "GPIO29"
+			},
+			"noConnect": [
+				"RUN",
+				"SWCLK",
+				"SWD|SWDIO"
+			]
+		},
+		{
+			"key": "U2",
+			"lcsc": "C2843335",
+			"role": {
+				"zh": "2MB Flash，程序存在这里",
+				"en": "2 MB flash that holds the program"
+			},
+			"pins": {
+				"1": "QSPI_SS",
+				"2": "QSPI_SD1",
+				"3": "QSPI_SD2",
+				"4": "GND",
+				"5": "QSPI_SD0",
+				"6": "QSPI_SCLK",
+				"7": "QSPI_SD3",
+				"8": "3V3"
+			},
+			"noConnect": [
+				"9"
+			]
+		},
+		{
+			"key": "Y1",
+			"lcsc": "C9002",
+			"role": {
+				"zh": "12MHz 晶振（USB 和 PLL 要用）",
+				"en": "12 MHz crystal for USB and the PLL"
+			},
+			"pins": {
+				"1": "XIN",
+				"3": "XTAL",
+				"2": "GND",
+				"4": "GND"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "晶振限流，免得晶振被过驱",
+				"en": "Limits crystal drive"
+			},
+			"pins": {
+				"1": "XOUT",
+				"2": "XTAL"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1562",
+			"value": "33pF",
+			"role": {
+				"zh": "晶振负载电容",
+				"en": "Crystal load capacitor"
+			},
+			"pins": {
+				"1": "XIN",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C1562",
+			"value": "33pF",
+			"role": {
+				"zh": "晶振负载电容",
+				"en": "Crystal load capacitor"
+			},
+			"pins": {
+				"1": "XTAL",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25100",
+			"value": "27Ω",
+			"role": {
+				"zh": "USB D+ 串联电阻",
+				"en": "USB D+ series resistor"
+			},
+			"pins": {
+				"1": "USB_DP",
+				"2": "DP"
+			}
+		},
+		{
+			"key": "R3",
+			"lcsc": "C25100",
+			"value": "27Ω",
+			"role": {
+				"zh": "USB D- 串联电阻",
+				"en": "USB D- series resistor"
+			},
+			"pins": {
+				"1": "USB_DM",
+				"2": "DM"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C4",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C5",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C6",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C7",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C8",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "Flash 电源去耦",
+				"en": "Flash decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C9",
+			"lcsc": "C52923",
+			"value": "1uF",
+			"role": {
+				"zh": "内部 1.1V 稳压器输入",
+				"en": "Input of the internal 1.1 V regulator"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C10",
+			"lcsc": "C52923",
+			"value": "1uF",
+			"role": {
+				"zh": "内部 1.1V 稳压器输出（芯片内核电源）",
+				"en": "Output of the internal 1.1 V regulator (core supply)"
+			},
+			"pins": {
+				"1": "1V1",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C11",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "内核电源去耦",
+				"en": "Core supply decoupling"
+			},
+			"pins": {
+				"1": "1V1",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C12",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "电源储能",
+				"en": "Bulk capacitor"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R4",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "BOOTSEL 键串联电阻",
+				"en": "BOOTSEL button series resistor"
+			},
+			"pins": {
+				"1": "QSPI_SS",
+				"2": "BOOTSEL"
+			}
+		},
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "BOOTSEL 键：按住再插 USB，电脑上出现一个 U 盘，把 .uf2 拖进去就烧好了",
+				"en": "BOOTSEL button: hold it while plugging in USB, a drive appears, drop the .uf2 on it"
+			},
+			"pins": {
+				"1": "BOOTSEL",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		}
+	],
+	"ports": {
+		"3V3": {
+			"kind": "power-in",
+			"net": "3V3",
+			"voltage": [
+				3.0,
+				3.6
+			],
+			"current": 0.05,
+			"label": {
+				"zh": "全速跑约 25mA",
+				"en": "About 25 mA at full speed"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"USB": {
+			"kind": "signal",
+			"protocol": "usb",
+			"direction": "bidir",
+			"nets": {
+				"DP": "DP",
+				"DN": "DM"
+			},
+			"optional": true,
+			"label": {
+				"zh": "USB 烧程序、当串口用（MicroPython 的命令行就在这）",
+				"en": "USB for flashing and as a serial port (the MicroPython prompt lives here)"
+			}
+		},
+		"GPIO": {
+			"kind": "gpio-pool",
+			"supply": "3V3",
+			"vih": {
+				"ratio": 0.62
+			},
+			"maxInput": {
+				"above": 0.3
+			},
+			"anyPin": [
+				"i2c",
+				"pwm",
+				"spi"
+			],
+			"internalPullup": true,
+			"pins": [
+				{
+					"net": "GPIO0",
+					"gpio": 0
+				},
+				{
+					"net": "GPIO1",
+					"gpio": 1
+				},
+				{
+					"net": "GPIO2",
+					"gpio": 2
+				},
+				{
+					"net": "GPIO3",
+					"gpio": 3
+				},
+				{
+					"net": "GPIO4",
+					"gpio": 4
+				},
+				{
+					"net": "GPIO5",
+					"gpio": 5
+				},
+				{
+					"net": "GPIO6",
+					"gpio": 6
+				},
+				{
+					"net": "GPIO7",
+					"gpio": 7
+				},
+				{
+					"net": "GPIO8",
+					"gpio": 8
+				},
+				{
+					"net": "GPIO9",
+					"gpio": 9
+				},
+				{
+					"net": "GPIO10",
+					"gpio": 10
+				},
+				{
+					"net": "GPIO11",
+					"gpio": 11
+				},
+				{
+					"net": "GPIO12",
+					"gpio": 12
+				},
+				{
+					"net": "GPIO13",
+					"gpio": 13
+				},
+				{
+					"net": "GPIO14",
+					"gpio": 14
+				},
+				{
+					"net": "GPIO15",
+					"gpio": 15
+				},
+				{
+					"net": "GPIO16",
+					"gpio": 16
+				},
+				{
+					"net": "GPIO17",
+					"gpio": 17
+				},
+				{
+					"net": "GPIO18",
+					"gpio": 18
+				},
+				{
+					"net": "GPIO19",
+					"gpio": 19
+				},
+				{
+					"net": "GPIO20",
+					"gpio": 20
+				},
+				{
+					"net": "GPIO21",
+					"gpio": 21
+				},
+				{
+					"net": "GPIO22",
+					"gpio": 22
+				},
+				{
+					"net": "GPIO23",
+					"gpio": 23
+				},
+				{
+					"net": "GPIO24",
+					"gpio": 24
+				},
+				{
+					"net": "GPIO25",
+					"gpio": 25
+				},
+				{
+					"net": "GPIO26",
+					"gpio": 26,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "GPIO27",
+					"gpio": 27,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "GPIO28",
+					"gpio": 28,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "GPIO29",
+					"gpio": 29,
+					"caps": [
+						"adc"
+					]
+				}
+			]
+		}
+	},
+	"notes": [
+		{
+			"zh": "晶振和 Flash 尽量靠近芯片，QSPI 六根线走短、别从别的信号下面穿",
+			"en": "Keep the crystal and flash close to the chip; route the six QSPI lines short"
+		},
+		{
+			"zh": "I2C、串口、SPI 只能用固定的几组脚（GPIO0/1、4/5… 两两一组），分脚时按芯片手册的复用表",
+			"en": "I2C, UART and SPI only sit on fixed pin pairs (GPIO0/1, 4/5, …); assign pins per the datasheet's function table"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"loop": "time.sleep_ms(20)"
+		}
+	},
+	"sim": {
+		"model": "rp2040"
+	}
+}
