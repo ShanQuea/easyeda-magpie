@@ -119,7 +119,7 @@ describe('typical application extraction', () => {
 		const value = 'result' in result ? (result as unknown as { result: GuidanceSummary }).result : result;
 		expect(value.application?.parts).toHaveLength(11);
 		const [key] = [...memory.keys()];
-		expect(key).toMatch(/^guidance-v1\|MP2315GJ-Z\|https:\/\/example.com\/mp2315.pdf\|mp2315hash\|q:typical%20application.*\|t:typical-application$/);
+		expect(key).toMatch(/^guidance-v2\|MP2315GJ-Z\|https:\/\/example.com\/mp2315.pdf\|mp2315hash\|q:typical%20application.*\|t:typical-application$/);
 	});
 });
 

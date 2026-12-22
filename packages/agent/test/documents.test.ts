@@ -99,6 +99,16 @@ describe('datasheet evidence summary', () => {
 		expect(DATASHEET_LOCATOR_SYSTEM).toContain('at most 16 text pages and at most 8 figure pages');
 	});
 
+	it('accepts Chinese quotes although the extracted page text has stray spaces, and still rejects invented ones', () => {
+		const page = '如果 TEMP 直接接 GND ， 电池温 度检测功能取消，其他充电功能正常。';
+		const claim = (quote: string) => ({ topic: 'pinout', requirement: quote, page: 6, basis: 'text', quote, confidence: 'high' });
+		const summary = validateGuidanceSummary(JSON.stringify({
+			claims: [claim('如果 TEMP 直接接 GND，电池温度检测功能取消'), claim('如果 TEMP 悬空，电池温度检测功能取消')],
+			unknowns: [],
+		}), { ...request, document: { ...request.document, pages: [{ page: 6, text: page }] } });
+		expect(summary.claims.map(c => c.quote)).toEqual(['如果 TEMP 直接接 GND，电池温度检测功能取消']);
+	});
+
 	it('keeps only claims whose short quote is present on the cited page', () => {
 		const summary = validateGuidanceSummary(JSON.stringify({
 			partNumber: 'EXACT-MPN-123',

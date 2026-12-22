@@ -37,8 +37,8 @@ afterEach(() => {
 describe('cli guidance file cache', () => {
 	it('stores one record per key in the extension schema and reads it back', () => {
 		const s = store();
-		const written = s.write('guidance-v1|ESP32-C3|u|hash', summary())!;
-		expect(s.get('guidance-v1|ESP32-C3|u|hash')).toEqual(written);
+		const written = s.write('guidance-v2|ESP32-C3|u|hash', summary())!;
+		expect(s.get('guidance-v2|ESP32-C3|u|hash')).toEqual(written);
 		const files = readdirSync(s.dir);
 		expect(files).toHaveLength(1);
 		expect(files[0]).toMatch(/^[\da-f]{64}\.json$/);

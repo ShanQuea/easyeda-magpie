@@ -24,7 +24,7 @@ const record = (key: string, savedAt: number, size = 10): GuidanceRecord => ({ .
 
 describe('guidance cache rules', () => {
 	it('builds the same record as the extension stored: markdown and UTF-8 size', () => {
-		const made = guidanceRecord('guidance-v1|TPS5430|u|abc|q:%E5%B8%83%E5%B1%80', summary('TPS5430', { question: '布局 `间距` 😀' }), 123)!;
+		const made = guidanceRecord('guidance-v2|TPS5430|u|abc|q:%E5%B8%83%E5%B1%80', summary('TPS5430', { question: '布局 `间距` 😀' }), 123)!;
 		expect(made.savedAt).toBe(123);
 		expect(made.markdown).toBe(guidanceMarkdown(made.summary));
 		expect(made.markdown).toContain('- Design question: `布局 \'间距\' 😀`');
