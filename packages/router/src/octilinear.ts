@@ -2,7 +2,7 @@ import type { Board, Track } from '@jlc-magpie/model';
 import type { RouteOutput } from './convert';
 import type { RouteTask } from './task';
 import { boxGap, copperOf, gap, sharedLayers } from '@jlc-magpie/core';
-import { withRouting } from './check';
+import { withLoosePads, withRouting } from './check';
 
 const ANGLE_EPS = 1e-3;
 
@@ -12,7 +12,7 @@ export interface OctilinearResult extends RouteOutput {
 }
 
 export function octilinear(board: Board, task: RouteTask, out: RouteOutput): OctilinearResult {
-	const others = copperOf(withRouting(board, task, out));
+	const others = copperOf(withLoosePads(withRouting(board, task, out)));
 	const layers = board.copperLayers;
 	const tracks: Track[] = [];
 	let fixed = 0;

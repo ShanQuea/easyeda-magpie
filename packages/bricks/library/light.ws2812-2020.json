@@ -1,0 +1,132 @@
+{
+	"id": "light.ws2812-2020",
+	"version": "0.1.0",
+	"category": "light",
+	"status": "community",
+	"name": {
+		"zh": "WS2812 彩色灯珠串",
+		"en": "WS2812 RGB LED chain"
+	},
+	"summary": {
+		"zh": "一串能单独控制颜色的彩灯，一根线控制全部，适合做灯牌、氛围灯",
+		"en": "A chain of individually addressable RGB LEDs on one data line, for signs and mood lights"
+	},
+	"tags": [
+		"ws2812",
+		"rgb",
+		"led",
+		"彩灯",
+		"灯带",
+		"neopixel"
+	],
+	"count": {
+		"default": 8,
+		"min": 1,
+		"max": 64
+	},
+	"parts": [
+		{
+			"key": "D1",
+			"lcsc": "C52917434",
+			"repeat": true,
+			"role": {
+				"zh": "WS2812B-2020 彩灯（2mm 小尺寸）",
+				"en": "WS2812B-2020 RGB LED"
+			},
+			"pins": {
+				"DIN|DI": "D{i}",
+				"DOUT|DO": "D{next}",
+				"VDD|VCC": "VDD",
+				"GND|VSS": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"repeat": true,
+			"role": {
+				"zh": "每颗灯的去耦电容",
+				"en": "Decoupling for each LED"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VDD": {
+			"kind": "power-in",
+			"net": "VDD",
+			"voltage": [
+				3.7,
+				5.3
+			],
+			"current": 0.06,
+			"perUnit": true,
+			"label": {
+				"zh": "每颗全白最亮约 60mA",
+				"en": "About 60 mA per LED at full white"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"DIN": {
+			"kind": "signal",
+			"protocol": "ws2812",
+			"direction": "in",
+			"nets": {
+				"IO": "D0"
+			},
+			"supply": "VDD",
+			"vih": {
+				"ratio": 0.7
+			},
+			"maxInput": {
+				"above": 0.5
+			},
+			"label": {
+				"zh": "数据输入",
+				"en": "Data in"
+			}
+		}
+	},
+	"notes": [
+		{
+			"zh": "灯珠按想要的形状摆，DOUT 到下一颗 DIN 的线尽量短",
+			"en": "Place LEDs in the shape you want; keep each DOUT to the next DIN short"
+		},
+		{
+			"zh": "固件里把亮度限制在 1/4 以内，USB 电脑口也带得动 8 颗",
+			"en": "Cap brightness at 1/4 in firmware so a computer USB port can run 8 LEDs"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import neopixel"
+			],
+			"setup": "{ID} = neopixel.NeoPixel(machine.Pin({PIN:DIN}), {COUNT})\n{ID}_hue = 0\n\ndef {ID}_wheel(h):\n    # 色轮：0–255 转一圈，红→绿→蓝；除以 6 压低亮度，USB 口也带得动\n    h = h % 255\n    if h < 85:\n        c = (255 - h * 3, h * 3, 0)\n    elif h < 170:\n        h -= 85\n        c = (0, 255 - h * 3, h * 3)\n    else:\n        h -= 170\n        c = (h * 3, 0, 255 - h * 3)\n    return (c[0] // 6, c[1] // 6, c[2] // 6)",
+			"loop": "{ID}_hue = ({ID}_hue + 2) % 255\nfor i in range({COUNT}):\n    {ID}[i] = {ID}_wheel({ID}_hue + i * 255 // {COUNT})\n{ID}.write()"
+		},
+		"arduino": {
+			"imports": [
+				"#include <Adafruit_NeoPixel.h>"
+			],
+			"globals": "Adafruit_NeoPixel {ID}({COUNT}, {PIN:DIN}, NEO_GRB + NEO_KHZ800);\nuint16_t {ID}_hue = 0;",
+			"setup": "{ID}.begin();\n{ID}.setBrightness(40);  // 压低亮度，电脑 USB 口也带得动",
+			"loop": "for (int i = 0; i < {COUNT}; i++)\n  {ID}.setPixelColor(i, {ID}.ColorHSV({ID}_hue + i * 65536L / {COUNT}));\n{ID}.show();\n{ID}_hue += 512;"
+		}
+	},
+	"sim": {
+		"model": "ws2812"
+	}
+}

@@ -1,0 +1,85 @@
+{
+	"id": "light.led",
+	"version": "0.1.0",
+	"category": "light",
+	"status": "community",
+	"name": {
+		"zh": "指示灯（红色）",
+		"en": "Indicator LED (red)"
+	},
+	"summary": {
+		"zh": "一颗小红灯，程序里可以点亮、熄灭或闪烁",
+		"en": "A small red LED the program can turn on, off or blink"
+	},
+	"tags": [
+		"led",
+		"指示灯",
+		"红灯"
+	],
+	"layout": "horizontal",
+	"parts": [
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "限流电阻，约 1.3mA，够亮也不伤引脚",
+				"en": "Current limit, about 1.3 mA"
+			},
+			"pins": {
+				"1": "IN",
+				"2": "A"
+			}
+		},
+		{
+			"key": "D1",
+			"lcsc": "C2286",
+			"role": {
+				"zh": "0603 红色 LED",
+				"en": "0603 red LED"
+			},
+			"pins": {
+				"A|+|2": "A",
+				"K|-|1": "GND"
+			}
+		}
+	],
+	"ports": {
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"IO": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "in",
+			"nets": {
+				"IO": "IN"
+			},
+			"label": {
+				"zh": "高电平点亮",
+				"en": "High turns it on"
+			}
+		}
+	},
+	"notes": [
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"setup": "{ID} = machine.Pin({PIN:IO}, machine.Pin.OUT)\n{ID}.on()"
+		},
+		"arduino": {
+			"setup": "pinMode({PIN:IO}, OUTPUT);\ndigitalWrite({PIN:IO}, HIGH);"
+		}
+	},
+	"sim": {
+		"model": "led",
+		"params": {
+			"color": "#ff3030"
+		}
+	}
+}
