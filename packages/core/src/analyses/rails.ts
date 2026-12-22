@@ -1,5 +1,6 @@
 import type { Quantity } from '@jlc-magpie/model';
 import type { AnalysisContext } from '../engine/types';
+import type { Topology } from './topology';
 import { quantity } from '@jlc-magpie/model';
 
 export interface Rail {
@@ -121,6 +122,21 @@ export function voltageFromNetName(net: string): Quantity | undefined {
 	return quantity(negative ? -value : value, 'V');
 }
 
+const USB_VBUS = /^VBUS(?:$|[^A-Z])/i;
+const USB_CC = /^CC\d?$/i;
+const USB_DATA = /^(?:D[+\-]|D[PMN]\d?|USB_?D[PMN+\-])$/i;
+
+function isUsbSupply(topo: Topology, net: string): boolean {
+	return topo.pins(net).some(({ component, pin }) => {
+		if (component.kind !== 'connector' || !USB_VBUS.test(pin.name))
+			return false;
+		const cc = component.pins.filter(p => USB_CC.test(p.name));
+		if (!cc.length && !component.pins.some(p => USB_DATA.test(p.name)))
+			return false;
+		return !cc.some(p => p.net && !topo.isGround(p.net) && topo.pins(p.net).some(o => o.component.kind === 'ic'));
+	});
+}
+
 export function rails(ctx: AnalysisContext): Rails {
 	const topo = ctx.get('topology');
 	const map = new Map<string, Rail>();
@@ -136,6 +152,8 @@ export function rails(ctx: AnalysisContext): Rails {
 		const fromPin = topo.pins(net).map(({ component, pin }) => component.kind === 'ic' ? voltageFromNetName(pin.name) : undefined).find(Boolean);
 		if (fromPin)
 			map.set(net, { net, voltage: fromPin, source: 'pin' });
+		else if (isUsbSupply(topo, net))
+			map.set(net, { net, voltage: quantity(5, 'V'), source: 'pin' });
 	}
 	for (const reg of ctx.get('regulators')) {
 		if (!reg.outputNet || !reg.vout)

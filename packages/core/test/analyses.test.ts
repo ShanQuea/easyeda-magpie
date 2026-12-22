@@ -1,7 +1,7 @@
 import type { Snapshot } from '@jlc-magpie/model';
 import type { MagpieConfig } from '../src';
 import { describe, expect, it } from 'vitest';
-import { resolveConfig, review, voltageFromNetName } from '../src';
+import { resolveConfig, review, routingPlan, voltageFromNetName } from '../src';
 import { createAnalysisContext } from '../src/engine/analysis';
 import { buck, SnapshotBuilder } from './builder';
 
@@ -145,6 +145,39 @@ describe('loads 负载电流', () => {
 		expect(budget.rails.get('+5V')?.unknown.map(c => c.ref)).toEqual(['U1']);
 		expect(budget.rails.get('+3V3')?.unknown).toEqual([]);
 		expect(budget.rails.get('+12V')).toMatchObject({ typ: 1, peak: 3, unknown: [] });
+	});
+});
+
+describe('彩灯接 USB 供电', () => {
+	const strip = (cc: (b: SnapshotBuilder) => SnapshotBuilder, count = 16) => {
+		let b = new SnapshotBuilder().add2('connector', 'J1', [['VBUS', 'VBUS'], ['GND', 'GND'], ['CC1', 'CC1'], ['CC2', 'CC2']]);
+		b = cc(b);
+		for (let i = 0; i < count; i++)
+			b = b.add2('led', `LED${i + 1}`, [['DOUT', `D${i + 1}`], ['GND', 'GND'], ['DIN', `D${i}`], ['VDD', 'VBUS']]);
+		return b.build();
+	};
+	const sink = (b: SnapshotBuilder) => b.r('R1', '5.1k', 'CC1', 'GND').r('R2', '5.1k', 'CC2', 'GND');
+
+	it('接在 USB 座上的 VBUS 是 5V，每颗灯按 60mA 算进去，线宽跟着加宽', () => {
+		const c = ctx(strip(sink));
+		expect(c.get('rails').voltageOf('VBUS')?.value).toBe(5);
+		expect(c.get('loads').rails.get('VBUS')).toMatchObject({ unknown: [] });
+		expect(c.get('loads').rails.get('VBUS')!.peak).toBeCloseTo(0.96);
+		const plan = routingPlan(c).nets.find(n => n.net === 'VBUS')!;
+		expect(plan.class).toBe('high-current');
+		expect(plan.width).toBeGreaterThan(0.25);
+	});
+
+	it('把 CC 接到芯片可能是 PD 诱骗，电压不猜', () => {
+		const c = ctx(strip(b => b.ic('U1', { CC1: 'CC1', CC2: 'CC2', GND: 'GND' })));
+		expect(c.get('rails').voltageOf('VBUS')).toBeUndefined();
+	});
+
+	it('没接数据脚的普通共阴彩灯不当成自带驱动的', () => {
+		const s = sink(new SnapshotBuilder().add2('connector', 'J1', [['VBUS', 'VBUS'], ['GND', 'GND'], ['CC1', 'CC1'], ['CC2', 'CC2']]))
+			.add2('led', 'LED1', [['R', 'VBUS'], ['G', 'G'], ['B', 'B'], ['K', 'GND']])
+			.build();
+		expect(ctx(s).get('loads').rails.get('VBUS')?.peak).toBe(0);
 	});
 });
 

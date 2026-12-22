@@ -34,6 +34,10 @@ export interface PowerBudget {
 const EFFICIENCY = 0.85;
 const CURRENT_PARAMS = ['Current - Supply', 'Supply Current', 'Current Consumption', 'Operating Current', 'Current - Output'];
 
+/** 自带驱动的彩灯的数据脚 */
+const DATA_PIN = /^(?:DIN?|DOU?T?|DATA_?(?:IN|OUT))$/i;
+const SMART_LED = { typ: 0.02, peak: 0.06, source: 'table' as const, note: '满亮白光' };
+
 export function loads(ctx: AnalysisContext): PowerBudget {
 	const topo = ctx.get('topology');
 	const rails = ctx.get('rails');
@@ -57,7 +61,8 @@ export function loads(ctx: AnalysisContext): PowerBudget {
 	for (const c of ctx.snapshot.components) {
 		if (regByComponent.has(c))
 			continue;
-		if (c.kind !== 'ic' && c.kind !== 'other' && c.kind !== 'connector')
+		const smartLed = c.kind === 'led' && c.pins.some(p => DATA_PIN.test(p.name)) && c.pins.some(p => p.net && topo.isGround(p.net));
+		if (c.kind !== 'ic' && c.kind !== 'other' && c.kind !== 'connector' && !smartLed)
 			continue;
 		const supply = c.pins
 			.map(p => p.net)
@@ -70,7 +75,7 @@ export function loads(ctx: AnalysisContext): PowerBudget {
 			push(direct, supply, { component: c, label: c.ref, net: supply, ...fromConfig, source: 'config' });
 			continue;
 		}
-		const est = estimate(c);
+		const est = estimate(c) ?? (smartLed ? SMART_LED : undefined);
 		if (est)
 			push(direct, supply, { component: c, label: c.ref, net: supply, ...est });
 		else if (c.kind !== 'connector')

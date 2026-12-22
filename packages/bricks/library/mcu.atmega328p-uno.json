@@ -1,0 +1,505 @@
+{
+	"id": "mcu.atmega328p-uno",
+	"version": "0.1.0",
+	"category": "mcu",
+	"status": "community",
+	"name": {
+		"zh": "Arduino 主控（ATmega328P）",
+		"en": "Arduino MCU (ATmega328P)"
+	},
+	"summary": {
+		"zh": "和 Arduino Uno / Nano 同款芯片，5V 供电，插 USB 就能用 Arduino IDE 下载程序；网页试玩能直接跑编译好的 .hex",
+		"en": "The Arduino Uno / Nano chip at 5 V, programmed from the Arduino IDE over USB; the play page runs its compiled .hex"
+	},
+	"tags": [
+		"arduino",
+		"uno",
+		"nano",
+		"atmega328p",
+		"avr",
+		"主控",
+		"单片机"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C14877",
+			"role": {
+				"zh": "ATmega328P 芯片（32KB Flash、2KB 内存）",
+				"en": "ATmega328P (32 KB flash, 2 KB RAM)"
+			},
+			"pins": {
+				"PD0|30": "D0",
+				"PD1|31": "D1",
+				"PD2|32": "D2",
+				"PD3|1": "D3",
+				"PD4|2": "D4",
+				"PD5|9": "D5",
+				"PD6|10": "D6",
+				"PD7|11": "D7",
+				"PB0|12": "D8",
+				"PB1|13": "D9",
+				"PB2|14": "D10",
+				"PB3|15": "D11",
+				"PB4|16": "D12",
+				"PB5|17": "D13",
+				"PC0|23": "A0",
+				"PC1|24": "A1",
+				"PC2|25": "A2",
+				"PC3|26": "A3",
+				"PC4|27": "A4",
+				"PC5|28": "A5",
+				"VCC": "5V",
+				"AVCC": "5V",
+				"GND": "GND",
+				"PB6|7": "XTAL1",
+				"PB7|8": "XTAL2",
+				"PC6|29": "RESET",
+				"AREF": "AREF"
+			},
+			"noConnect": [
+				"ADC6",
+				"ADC7"
+			]
+		},
+		{
+			"key": "Y1",
+			"lcsc": "C13738",
+			"value": "16MHz",
+			"role": {
+				"zh": "16MHz 晶振",
+				"en": "16 MHz crystal"
+			},
+			"pins": {
+				"1": "XTAL1",
+				"3": "XTAL2",
+				"2": "GND",
+				"4": "GND"
+			}
+		},
+		{
+			"key": "U2",
+			"lcsc": "C2977777",
+			"role": {
+				"zh": "CH340N：USB 转串口，下载程序用",
+				"en": "CH340N USB to serial, for uploading"
+			},
+			"pins": {
+				"UD+|1": "USB_DP",
+				"UD-|2": "USB_DM",
+				"GND|3": "GND",
+				"RTS#|RTS|4": "RTS",
+				"VCC|5": "5V",
+				"TXD|6": "SER_TX",
+				"RXD|7": "SER_RX",
+				"V3|8": "V3"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1547",
+			"value": "12pF",
+			"role": {
+				"zh": "晶振负载电容",
+				"en": "Crystal load capacitor"
+			},
+			"pins": {
+				"1": "XTAL1",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C1547",
+			"value": "12pF",
+			"role": {
+				"zh": "晶振负载电容",
+				"en": "Crystal load capacitor"
+			},
+			"pins": {
+				"1": "XTAL2",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "VCC 去耦",
+				"en": "VCC decoupling"
+			},
+			"pins": {
+				"1": "5V",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C4",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "VCC 去耦",
+				"en": "VCC decoupling"
+			},
+			"pins": {
+				"1": "5V",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C5",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "AVCC 去耦",
+				"en": "AVCC decoupling"
+			},
+			"pins": {
+				"1": "5V",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C6",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "模拟参考滤波",
+				"en": "Analog reference filter"
+			},
+			"pins": {
+				"1": "AREF",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C7",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "CH340 去耦",
+				"en": "CH340 decoupling"
+			},
+			"pins": {
+				"1": "5V",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C8",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "CH340 内部 3.3V 退耦",
+				"en": "CH340 internal 3.3 V decoupling"
+			},
+			"pins": {
+				"1": "V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C9",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "电源储能",
+				"en": "Bulk capacitor"
+			},
+			"pins": {
+				"1": "5V",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C10",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "自动复位：电脑开始下载时给复位脚一个脉冲",
+				"en": "Auto reset: pulses RESET when an upload starts"
+			},
+			"pins": {
+				"1": "RTS",
+				"2": "RESET"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "复位上拉",
+				"en": "Reset pull-up"
+			},
+			"pins": {
+				"1": "5V",
+				"2": "RESET"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "串口隔离，D0 接了外设也能下载",
+				"en": "Serial isolation so D0 can be shared"
+			},
+			"pins": {
+				"1": "SER_TX",
+				"2": "D0"
+			}
+		},
+		{
+			"key": "R3",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "串口隔离",
+				"en": "Serial isolation"
+			},
+			"pins": {
+				"1": "D1",
+				"2": "SER_RX"
+			}
+		},
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "复位键",
+				"en": "Reset button"
+			},
+			"pins": {
+				"1": "RESET",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		}
+	],
+	"ports": {
+		"5V": {
+			"kind": "power-in",
+			"net": "5V",
+			"voltage": [
+				4.5,
+				5.5
+			],
+			"current": 0.05,
+			"label": {
+				"zh": "16MHz 要 4.5V 以上",
+				"en": "16 MHz needs at least 4.5 V"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"USB": {
+			"kind": "signal",
+			"protocol": "usb",
+			"direction": "bidir",
+			"nets": {
+				"DP": "USB_DP",
+				"DN": "USB_DM"
+			},
+			"optional": true,
+			"label": {
+				"zh": "USB 下载程序、看串口",
+				"en": "USB for uploading and serial"
+			}
+		},
+		"GPIO": {
+			"kind": "gpio-pool",
+			"supply": "5V",
+			"vih": {
+				"ratio": 0.6
+			},
+			"maxInput": {
+				"above": 0.5
+			},
+			"internalPullup": true,
+			"pins": [
+				{
+					"net": "D2",
+					"gpio": 2
+				},
+				{
+					"net": "D3",
+					"gpio": 3,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "D4",
+					"gpio": 4
+				},
+				{
+					"net": "D5",
+					"gpio": 5,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "D6",
+					"gpio": 6,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "D7",
+					"gpio": 7
+				},
+				{
+					"net": "D8",
+					"gpio": 8
+				},
+				{
+					"net": "D9",
+					"gpio": 9,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "D10",
+					"gpio": 10,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "A0",
+					"gpio": 14,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "A1",
+					"gpio": 15,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "A2",
+					"gpio": 16,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "A3",
+					"gpio": 17,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "D11",
+					"gpio": 11,
+					"caps": [
+						"pwm"
+					],
+					"avoid": {
+						"zh": "和烧录口共用，烧引导程序时外设会跟着动",
+						"en": "Shared with the ISP header"
+					}
+				},
+				{
+					"net": "D12",
+					"gpio": 12,
+					"avoid": {
+						"zh": "和烧录口共用，烧引导程序时外设会跟着动",
+						"en": "Shared with the ISP header"
+					}
+				},
+				{
+					"net": "D13",
+					"gpio": 13,
+					"avoid": {
+						"zh": "和烧录口共用，烧引导程序时外设会跟着动",
+						"en": "Shared with the ISP header"
+					}
+				},
+				{
+					"net": "D0",
+					"gpio": 0,
+					"caps": [
+						"uart"
+					],
+					"avoid": {
+						"zh": "串口下载和打印要用，接了外设会烧不进程序",
+						"en": "Used by the serial bootloader and prints"
+					}
+				},
+				{
+					"net": "D1",
+					"gpio": 1,
+					"caps": [
+						"uart"
+					],
+					"avoid": {
+						"zh": "串口下载和打印要用，接了外设会烧不进程序",
+						"en": "Used by the serial bootloader and prints"
+					}
+				},
+				{
+					"net": "A4",
+					"gpio": 18,
+					"caps": [
+						"i2c",
+						"adc"
+					]
+				},
+				{
+					"net": "A5",
+					"gpio": 19,
+					"caps": [
+						"i2c",
+						"adc"
+					]
+				}
+			]
+		}
+	},
+	"notes": [
+		{
+			"zh": "新的 ATmega328P 里没有引导程序：第一次要用 USBasp 或另一块 Arduino 接 D11、D12、D13、RESET、5V、GND 烧一次「引导程序」，之后才能用 USB 下载",
+			"en": "A new ATmega328P has no bootloader: burn it once with a USBasp or another Arduino on D11, D12, D13, RESET, 5V and GND; after that USB upload works"
+		},
+		{
+			"zh": "晶振和两个负载电容紧贴芯片，走线短",
+			"en": "Keep the crystal and its two capacitors next to the chip"
+		},
+		{
+			"zh": "I2C 只能在 A4（SDA）、A5（SCL），PWM 只有 D3、D5、D6、D9、D10、D11",
+			"en": "I2C only on A4 (SDA) and A5 (SCL); PWM only on D3, D5, D6, D9, D10 and D11"
+		},
+		{
+			"zh": "程序内存 2KB：WS2812 一颗占 3 字节，OLED 缓存占 1KB",
+			"en": "2 KB of RAM: each WS2812 takes 3 bytes and the OLED buffer 1 KB"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-23），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-23); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"arduino": {
+			"setup": "Serial.begin(115200);",
+			"loop": "delay(20);"
+		}
+	},
+	"sim": {
+		"model": "atmega328p"
+	}
+}
