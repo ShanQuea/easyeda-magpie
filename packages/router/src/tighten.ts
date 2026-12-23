@@ -3,7 +3,8 @@ import type { Board, Track } from '@jlc-magpie/model';
 import type { RouteOutput } from './convert';
 import type { RouteTask } from './task';
 import { boxGap, copperOf, gap, sharedLayers } from '@jlc-magpie/core';
-import { withRouting } from './check';
+import { GAP_SPARE, withLoosePads, withRouting } from './check';
+import { segmentInShape } from './outline';
 
 const CHAMFER = 4;
 /** 坐标合并用的精度，布线器的点是浮点 */
@@ -19,10 +20,7 @@ type Point = [number, number];
 
 export function tighten(board: Board, task: RouteTask, out: RouteOutput): TightenResult {
 	const layers = board.copperLayers;
-	const o = board.outline;
-	const copper = copperOf(withRouting(board, task, out)).filter(c => c.what !== 'track' || !task.nets.includes(c.net));
-	const unconnected = board.components.map(c => ({ ...c, pads: c.pads.filter(p => !p.net).map(p => ({ ...p, net: `\u0000${c.ref}.${p.number}` })) }));
-	copper.push(...copperOf({ ...board, tracks: [], vias: [], components: unconnected }));
+	const copper = copperOf(withLoosePads(withRouting(board, task, out))).filter(c => c.what !== 'track' || !task.nets.includes(c.net));
 	const vias = new Set(out.vias.map(v => key([v.x, v.y])));
 	const tracks: Track[] = [];
 	const groups = new Map<string, Track[]>();
@@ -59,7 +57,7 @@ export function tighten(board: Board, task: RouteTask, out: RouteOutput): Tighte
 				const layer = chain.layer;
 				// 策略的禁布区，拉直出来的线也不许进
 				const keepouts = (task.strategy?.keepouts ?? []).filter(k => (!k.layers || k.layers.includes(layer)) && (!k.nets || k.nets.includes(net)));
-				const ok = (t: Track) => inside(t, o, board.rules?.edge ?? task.clearance) && clear(t, others, layers, task.clearance) && keepouts.every(k => keepoutGap(t, k.box) >= t.width / 2 - EPS);
+				const ok = (t: Track) => inside(t, board, board.rules?.edge ?? task.clearance) && clear(t, others, layers, task.clearance + GAP_SPARE) && keepouts.every(k => keepoutGap(t, k.box) >= t.width / 2 - EPS);
 				mineNow.push(...pull(chain.points, (a, b, diagonal) => route(a, b, { net, layer, width }, diagonal).find(ts => ts.every(ok))).map(([a, b]) => ({ net, layer, width, x1: a[0], y1: a[1], x2: b[0], y2: b[1] })));
 			}
 		}
@@ -76,6 +74,8 @@ export interface RoutingAngleIssue {
 	x: number;
 	y: number;
 	type: 'segment' | 'corner';
+	/** 怪角度的线段有多长，mm */
+	length?: number;
 }
 
 export function routingAngles(board: Board, out: RouteOutput): RoutingAngleIssue[] {
@@ -84,7 +84,7 @@ export function routingAngles(board: Board, out: RouteOutput): RoutingAngleIssue
 		const dx = Math.abs(track.x2 - track.x1);
 		const dy = Math.abs(track.y2 - track.y1);
 		if (track.net && dx >= EPS && dy >= EPS && Math.abs(dx - dy) >= EPS)
-			issues.push({ net: track.net, layer: track.layer, x: (track.x1 + track.x2) / 2, y: (track.y1 + track.y2) / 2, type: 'segment' });
+			issues.push({ net: track.net, layer: track.layer, x: (track.x1 + track.x2) / 2, y: (track.y1 + track.y2) / 2, type: 'segment', length: Math.round(Math.hypot(dx, dy) * 100) / 100 });
 	}
 	for (const corner of corners(board, out)) {
 		const [x, y] = corner.at;
@@ -136,11 +136,7 @@ function corners(board: Board, out: RouteOutput): Corner[] {
 }
 
 function bevel(board: Board, task: RouteTask, out: RouteOutput): Track[] {
-	const routed = withRouting(board, task, out);
-	const copper = copperOf({
-		...routed,
-		components: routed.components.map(part => ({ ...part, pads: part.pads.map(pad => pad.net ? pad : { ...pad, net: `\0${part.ref}.${pad.number}` }) })),
-	});
+	const copper = copperOf(withLoosePads(withRouting(board, task, out)));
 	const shortened = new Map<Track, Track>();
 	const added: Track[] = [];
 	for (const corner of corners(board, out)) {
@@ -157,7 +153,7 @@ function bevel(board: Board, task: RouteTask, out: RouteOutput): Track[] {
 		const [a, b] = [trim(first, leg(first)), trim(second, leg(second))];
 		const diagonal: Track = { net: corner.net, layer: corner.layer, width, x1: a[0], y1: a[1], x2: b[0], y2: b[1] };
 		const bound = board.rules?.edge ?? task.clearance;
-		if (!inside(diagonal, board.outline, bound) || !clear(diagonal, copper, board.copperLayers, task.clearance))
+		if (!inside(diagonal, board, bound) || !clear(diagonal, copper, board.copperLayers, task.clearance))
 			continue;
 		const blocked = task.strategy?.keepouts?.some(keepout => (!keepout.layers || keepout.layers.includes(corner.layer)) && (!keepout.nets || keepout.nets.includes(corner.net)) && keepoutGap(diagonal, keepout.box) < width / 2);
 		const waypoint = task.strategy?.nets?.[corner.net]?.waypoints?.some(point => same(point, corner.at));
@@ -361,11 +357,15 @@ function onPad(p: Point, c: Copper, layer: Track['layer']): boolean {
 	return p[0] >= c.box[0] - EPS && p[0] <= c.box[2] + EPS && p[1] >= c.box[1] - EPS && p[1] <= c.box[3] + EPS;
 }
 
-function inside(t: Track, o: Board['outline'], clearance: number): boolean {
+function inside(t: Track, board: Board, clearance: number): boolean {
+	const o = board.outline;
 	if (!o)
 		return true;
 	const m = clearance + t.width / 2;
-	return Math.min(t.x1, t.x2) >= o[0] + m && Math.max(t.x1, t.x2) <= o[2] - m && Math.min(t.y1, t.y2) >= o[1] + m && Math.max(t.y1, t.y2) <= o[3] - m;
+	if (!(Math.min(t.x1, t.x2) >= o[0] + m && Math.max(t.x1, t.x2) <= o[2] - m && Math.min(t.y1, t.y2) >= o[1] + m && Math.max(t.y1, t.y2) <= o[3] - m))
+		return false;
+	// 异形板还要整段在板框多边形里
+	return !board.outlineShape || board.outlineShape.length < 3 || segmentInShape([t.x1, t.y1], [t.x2, t.y2], board.outlineShape, m);
 }
 
 function clear(t: Track, copper: Copper[], layers: string[], clearance: number): boolean {
