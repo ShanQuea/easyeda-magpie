@@ -1,0 +1,80 @@
+{
+	"id": "input.button",
+	"version": "0.1.0",
+	"category": "input",
+	"status": "community",
+	"name": {
+		"zh": "按键",
+		"en": "Push button"
+	},
+	"summary": {
+		"zh": "一个能按的小按钮，程序可以知道它有没有被按下",
+		"en": "A small push button the program can read"
+	},
+	"tags": [
+		"button",
+		"按键",
+		"开关"
+	],
+	"parts": [
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "5.1mm 轻触开关（基础库）",
+				"en": "5.1 mm tactile switch (basic part)"
+			},
+			"pins": {
+				"1": "KEY",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		}
+	],
+	"ports": {
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"KEY": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "od",
+			"nets": {
+				"IO": "KEY"
+			},
+			"needsPullup": true,
+			"label": {
+				"zh": "按下接地，用主控内部上拉",
+				"en": "Pulls low when pressed; uses the MCU pull-up"
+			}
+		}
+	},
+	"notes": [
+		{
+			"zh": "只用对角的 1、4 脚：常见轻触开关的四只脚两两相通（1-2/3-4 或 1-3/2-4），对角两只分属两边，打样时确认",
+			"en": "Only the diagonal pins 1 and 4 are used: common tactile switches pair 1-2/3-4 or 1-3/2-4, so diagonal pins sit on opposite sides; confirm on the first build"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"setup": "{ID} = machine.Pin({PIN:KEY}, machine.Pin.IN, machine.Pin.PULL_UP)\n{ID}_was = 1",
+			"loop": "now = {ID}.value()\nif {ID}_was and not now:  # 刚按下的那一下，按住不放只算一次\n    print('{ID} pressed')\n{ID}_was = now"
+		},
+		"arduino": {
+			"setup": "pinMode({PIN:KEY}, INPUT_PULLUP);",
+			"loop": "int {ID}_now = digitalRead({PIN:KEY});\nif ({ID}_was == HIGH && {ID}_now == LOW)  // 刚按下的那一下\n  Serial.println(F(\"{ID} pressed\"));\n{ID}_was = {ID}_now;",
+			"globals": "int {ID}_was = HIGH;"
+		}
+	},
+	"sim": {
+		"model": "button"
+	}
+}
