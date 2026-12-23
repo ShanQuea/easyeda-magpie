@@ -17,6 +17,7 @@ export function responses(config: LlmConfig, transport: Transport): Provider {
 			return (data.data ?? data.models ?? []).map((m: any) => modelOf(String(m.id ?? m.name), m.name, m));
 		},
 		async complete(req: CompletionRequest): Promise<Completion> {
+			const writing = new Map<string, { name: string; json: string }>();
 			const event = await postStream(withSignal(transport, req.signal), endpoint('responses'), auth, {
 				model: config.model,
 				stream: true,
@@ -28,10 +29,20 @@ export function responses(config: LlmConfig, transport: Transport): Provider {
 				...config.reasoning && { reasoning: { effort: config.reasoning, summary: 'auto' } },
 				...config.cacheKey && { prompt_cache_key: config.cacheKey },
 			}, (e) => {
-				if (e.type === 'response.output_text.delta' && typeof e.delta === 'string')
+				if (e.type === 'response.output_text.delta' && typeof e.delta === 'string') {
 					req.onDelta?.({ kind: 'text', text: e.delta });
-				else if (e.type === 'response.reasoning_summary_text.delta' && typeof e.delta === 'string')
+				}
+				else if (e.type === 'response.reasoning_summary_text.delta' && typeof e.delta === 'string') {
 					req.onDelta?.({ kind: 'reasoning', text: e.delta });
+				}
+				else if (e.type === 'response.output_item.added' && e.item?.type === 'function_call') {
+					writing.set(e.item.id, { name: e.item.name, json: '' });
+				}
+				else if (e.type === 'response.function_call_arguments.delta' && typeof e.delta === 'string') {
+					const call = writing.get(e.item_id);
+					if (call)
+						req.onToolInput?.(call.name, call.json += e.delta);
+				}
 			}, e => ['response.completed', 'response.incomplete', 'response.failed'].includes(e.type) || (!e.type && Array.isArray(e.output)));
 			if (event.type === 'response.failed')
 				throw new LlmError(event.response?.error?.message ?? 'The model failed to answer', 500);

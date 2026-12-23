@@ -4,6 +4,7 @@ import { contextWindowOf, getJson, LlmError, postStream, withSignal } from './ty
 export function openai(config: LlmConfig, transport: Transport): Provider {
 	const base = (config.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
 	const auth = { authorization: `Bearer ${config.apiKey}` };
+	const canSkipThinking = /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(base) && (!config.reasoning || ['minimal', 'low'].includes(config.reasoning));
 	return {
 		async listModels() {
 			const data = await getJson(transport, `${base}/models`, auth);
@@ -14,7 +15,7 @@ export function openai(config: LlmConfig, transport: Transport): Provider {
 			const body = {
 				model: config.model,
 				...config.cacheKey && { prompt_cache_key: config.cacheKey },
-				...config.reasoning && { reasoning_effort: config.reasoning },
+				...req.think === false && canSkipThinking ? { thinking: { type: 'disabled' } } : config.reasoning && { reasoning_effort: config.reasoning },
 				messages: [{ role: 'system', content: req.system }, ...req.messages.flatMap(toWire)],
 				tools: req.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input } })),
 				stream: true,
@@ -46,6 +47,7 @@ export function openai(config: LlmConfig, transport: Transport): Provider {
 					tool.name += fragment.function?.name ?? '';
 					tool.arguments += fragment.function?.arguments ?? '';
 					toolCalls.set(index, tool);
+					req.onToolInput?.(tool.name, tool.arguments);
 				}
 			}, event => !!event.error || event.choices?.some((choice: any) => choice.finish_reason !== undefined && choice.finish_reason !== null)
 				|| (Array.isArray(event.choices) && event.choices.length === 0 && !!event.usage));

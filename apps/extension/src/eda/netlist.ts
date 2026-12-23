@@ -73,10 +73,10 @@ export async function netlistText(): Promise<string> {
 	return text;
 }
 
-export async function waitForNetlist(ready: (netlist: NetlistJson) => boolean): Promise<boolean> {
+export async function waitForNetlist(ready: (netlist: NetlistJson) => boolean | Promise<boolean>): Promise<boolean> {
 	for (let i = 0; i < 20; i++) {
 		const text = await netlistText();
-		if (text && ready(JSON.parse(text) as NetlistJson))
+		if (text && await ready(JSON.parse(text) as NetlistJson))
 			return true;
 		await new Promise(resolve => setTimeout(resolve, 250));
 	}

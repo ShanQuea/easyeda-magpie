@@ -55,6 +55,7 @@ export function anthropic(config: LlmConfig, transport: Transport): Provider {
 					}
 					else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string' && block) {
 						block.inputJson = (block.inputJson ?? '') + delta.partial_json;
+						req.onToolInput?.(String(block.name ?? ''), block.inputJson);
 					}
 				}
 				else if (event.type === 'message_delta') {

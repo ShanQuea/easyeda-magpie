@@ -33,6 +33,8 @@ export interface CompletionRequest {
 	tools: ToolSpec[];
 	/** 流式时边生成边给：回复正文、推理摘要 */
 	onDelta?: (delta: { kind: 'text' | 'reasoning'; text: string }) => void;
+	onToolInput?: (tool: string, json: string) => void;
+	think?: false;
 	/** 用户停下时断开请求 */
 	signal?: AbortSignal;
 }

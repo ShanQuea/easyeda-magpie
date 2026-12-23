@@ -6,7 +6,7 @@ type Box = [number, number, number, number];
 const mm = (v: number) => Number(v.toFixed(2));
 const mid = (b: Box) => ({ x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2 });
 const area = (b: Box) => (b[2] - b[0]) * (b[3] - b[1]);
-const overlap = (a: Box, b: Box) => a[0] < b[2] - 1e-6 && b[0] < a[2] - 1e-6 && a[1] < b[3] - 1e-6 && b[1] < a[3] - 1e-6;
+export const overlap = (a: Box, b: Box) => a[0] < b[2] - 1e-6 && b[0] < a[2] - 1e-6 && a[1] < b[3] - 1e-6 && b[1] < a[3] - 1e-6;
 
 interface RatsnestEdge { net: string; a: { x: number; y: number; at: string }; b: { x: number; y: number; at: string }; length: number }
 
@@ -194,6 +194,36 @@ export function placementOverlaps(board: Board, moved?: ReadonlySet<string>): st
 	return clashes;
 }
 
+function inPolygon(x: number, y: number, poly: Array<[number, number]>): boolean {
+	let inside = false;
+	for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+		const [xi, yi] = poly[i]!;
+		const [xj, yj] = poly[j]!;
+		if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+			inside = !inside;
+	}
+	return inside;
+}
+
+export function shapedOutline(board: Board): Array<[number, number]> | undefined {
+	const shape = board.outlineShape;
+	const o = board.outline;
+	if (!shape || shape.length < 4 || !o)
+		return undefined;
+	let twice = 0;
+	shape.forEach(([x1, y1], i) => {
+		const [x2, y2] = shape[(i + 1) % shape.length]!;
+		twice += x1 * y2 - x2 * y1;
+	});
+	return Math.abs(twice) / 2 < 0.98 * (o[2] - o[0]) * (o[3] - o[1]) ? shape : undefined;
+}
+
+function boxInShape([x0, y0, x1, y1]: Box, shape: Array<[number, number]>): boolean {
+	const e = 0.01;
+	const samples: Array<[number, number]> = [[x0 + e, y0 + e], [x1 - e, y0 + e], [x1 - e, y1 - e], [x0 + e, y1 - e], [(x0 + x1) / 2, y0 + e], [(x0 + x1) / 2, y1 - e], [x0 + e, (y0 + y1) / 2], [x1 - e, (y0 + y1) / 2]];
+	return samples.every(([x, y]) => inPolygon(x, y, shape)) && !shape.some(([x, y]) => x > x0 + e && x < x1 - e && y > y0 + e && y < y1 - e);
+}
+
 export function placeAt(board: Board, requests: PlaceRequest[]) {
 	const o = board.outline;
 	if (!o)
@@ -220,11 +250,12 @@ export function placeAt(board: Board, requests: PlaceRequest[]) {
 	const after = withMoves(board, moves);
 	const moved = new Set(moves.map(m => m.ref));
 	const outside: string[] = [];
+	const shape = shapedOutline(board);
 	for (const a of after.components) {
 		if (!moved.has(a.ref))
 			continue;
 		const ba = bodyOf(a);
-		if (ba[0] < o[0] - 1e-6 || ba[1] < o[1] - 1e-6 || ba[2] > o[2] + 1e-6 || ba[3] > o[3] + 1e-6)
+		if (ba[0] < o[0] - 1e-6 || ba[1] < o[1] - 1e-6 || ba[2] > o[2] + 1e-6 || ba[3] > o[3] + 1e-6 || (shape && !boxInShape(ba, shape)))
 			outside.push(a.ref);
 	}
 	return { moves, clashes: placementOverlaps(after, moved), outside, board: after };
@@ -243,7 +274,10 @@ export function layoutSvg(board: Board, isGround: (net: string) => boolean, size
 	const X = (x: number) => ((x - view[0]) * scale + margin).toFixed(1);
 	const Y = (y: number) => ((view[3] - y) * scale + margin).toFixed(1);
 	const rect = (b: Box, attrs: string) => `<rect x="${X(b[0])}" y="${Y(b[3])}" width="${Math.max(1, (b[2] - b[0]) * scale).toFixed(1)}" height="${Math.max(1, (b[3] - b[1]) * scale).toFixed(1)}" ${attrs}/>`;
-	const out: string[] = [rect(o, 'fill="#12361c" stroke="#c6f" stroke-width="2"')];
+	const shape = shapedOutline(board);
+	const out: string[] = [shape
+		? `<path d="M${shape.map(([x, y]) => `${X(x)},${Y(y)}`).join('L')}Z" fill="#12361c" stroke="#c6f" stroke-width="2"/>`
+		: rect(o, 'fill="#12361c" stroke="#c6f" stroke-width="2"')];
 
 	const span = Math.max(o[2] - o[0], o[3] - o[1]);
 	const raw = span / 10;
