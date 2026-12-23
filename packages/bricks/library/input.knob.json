@@ -1,0 +1,105 @@
+{
+	"id": "input.knob",
+	"version": "0.1.0",
+	"category": "input",
+	"status": "community",
+	"name": {
+		"zh": "旋钮",
+		"en": "Knob"
+	},
+	"summary": {
+		"zh": "能拧的旋钮：调亮度、调颜色、调速度",
+		"en": "A knob to turn: brightness, colour, speed"
+	},
+	"tags": [
+		"knob",
+		"potentiometer",
+		"旋钮",
+		"电位器",
+		"调光"
+	],
+	"parts": [
+		{
+			"key": "RV1",
+			"lcsc": "C470311",
+			"role": {
+				"zh": "10kΩ 旋钮电位器（ALPS RK09K，9mm）",
+				"en": "10 kΩ rotary potentiometer (ALPS RK09K, 9 mm)"
+			},
+			"pins": {
+				"1": "GND",
+				"2": "OUT",
+				"3": "VCC",
+				"4": "GND",
+				"5": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "滤掉读数的抖动",
+				"en": "Smooths the reading"
+			},
+			"pins": {
+				"1": "OUT",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				1.8,
+				5.5
+			],
+			"current": 0.001
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"OUT": {
+			"kind": "signal",
+			"protocol": "adc",
+			"direction": "out",
+			"nets": {
+				"IO": "OUT"
+			},
+			"supply": "VCC",
+			"label": {
+				"zh": "拧到哪儿，电压就是多少",
+				"en": "Voltage follows the knob"
+			}
+		}
+	},
+	"notes": [
+		{
+			"zh": "供电要和主控同一路，读数才是满量程",
+			"en": "Power it from the same rail as the MCU so it reads full scale"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-23），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-23); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine"
+			],
+			"setup": "{ID} = machine.ADC(machine.Pin({PIN:OUT}))\nif hasattr(machine.ADC, 'ATTN_11DB'):\n    {ID}.atten(machine.ADC.ATTN_11DB)  # ESP32：量程放大到约 3.1V\n{ID}_last = -1",
+			"loop": "v = {ID}.read_u16() * 100 // 65535\nif abs(v - {ID}_last) > 2:\n    {ID}_last = v\n    print('{ID}', v)"
+		},
+		"arduino": {
+			"globals": "int {ID}_last = -100;",
+			"loop": "int {ID}_now = analogRead({PIN:OUT});\nif (abs({ID}_now - {ID}_last) > 20) {\n  {ID}_last = {ID}_now;\n  Serial.print(F(\"{ID} \"));\n  Serial.println({ID}_now);\n}"
+		}
+	},
+	"sim": {
+		"model": "knob"
+	}
+}

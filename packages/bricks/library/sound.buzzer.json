@@ -1,0 +1,153 @@
+{
+	"id": "sound.buzzer",
+	"version": "0.1.0",
+	"category": "sound",
+	"status": "community",
+	"name": {
+		"zh": "蜂鸣器（能唱歌）",
+		"en": "Buzzer (plays tunes)"
+	},
+	"summary": {
+		"zh": "小喇叭：程序给它不同的频率就能放出不同的音，可以放生日歌",
+		"en": "A small speaker: feed it different frequencies to play a tune"
+	},
+	"tags": [
+		"buzzer",
+		"蜂鸣器",
+		"音乐",
+		"声音",
+		"喇叭"
+	],
+	"parts": [
+		{
+			"key": "BZ1",
+			"lcsc": "C94599",
+			"role": {
+				"zh": "无源电磁蜂鸣器 MLT-8530（8.5mm，额定 3.6V）",
+				"en": "Passive magnetic buzzer MLT-8530 (8.5 mm, 3.6 V)"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "DRV"
+			},
+			"noConnect": [
+				"3",
+				"4"
+			]
+		},
+		{
+			"key": "Q1",
+			"lcsc": "C2150",
+			"role": {
+				"zh": "三极管：主控引脚带不动蜂鸣器，由它来开关",
+				"en": "Transistor that switches the buzzer; an MCU pin is too weak"
+			},
+			"pins": {
+				"C": "DRV",
+				"B": "BASE",
+				"E": "GND"
+			}
+		},
+		{
+			"key": "D1",
+			"lcsc": "C81598",
+			"role": {
+				"zh": "续流二极管：吸收线圈断电时的高压",
+				"en": "Flyback diode for the coil"
+			},
+			"pins": {
+				"K": "VCC",
+				"A": "DRV"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "基极限流",
+				"en": "Base resistor"
+			},
+			"pins": {
+				"1": "IN",
+				"2": "BASE"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "基极下拉：主控还没启动时不乱响",
+				"en": "Base pull-down so it stays silent during boot"
+			},
+			"pins": {
+				"1": "BASE",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				2.5,
+				4.5
+			],
+			"current": 0.1,
+			"label": {
+				"zh": "响的时候约 90mA",
+				"en": "About 90 mA while sounding"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"IN": {
+			"kind": "signal",
+			"protocol": "pwm",
+			"direction": "in",
+			"nets": {
+				"IO": "IN"
+			},
+			"supply": "VCC",
+			"vih": 1.8,
+			"maxInput": 5.5,
+			"label": {
+				"zh": "音频方波",
+				"en": "Tone input"
+			}
+		}
+	},
+	"notes": [
+		{
+			"zh": "只有来回变化的信号才响，一直给高电平不响还会发热：程序不放音时要把占空比设成 0",
+			"en": "Only a changing signal makes sound; holding it high is silent and warms the coil, so set duty to 0 when not playing"
+		},
+		{
+			"zh": "2.7kHz 附近最响，低音会小一些",
+			"en": "Loudest near 2.7 kHz; low notes are quieter"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-23），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-23); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID} = machine.PWM(machine.Pin({PIN:IN}), freq=1000, duty_u16=0)\n\ndef {ID}_play(freq, ms):\n    # 放一个音：频率 Hz、时长毫秒\n    {ID}.freq(freq)\n    {ID}.duty_u16(32768)\n    time.sleep_ms(ms)\n    {ID}.duty_u16(0)\n\nfor f in (523, 659, 784):\n    {ID}_play(f, 120)"
+		},
+		"arduino": {
+			"setup": "pinMode({PIN:IN}, OUTPUT);\ntone({PIN:IN}, 523, 120); delay(140);\ntone({PIN:IN}, 659, 120); delay(140);\ntone({PIN:IN}, 784, 120);"
+		}
+	},
+	"sim": {
+		"model": "buzzer"
+	}
+}

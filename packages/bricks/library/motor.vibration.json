@@ -1,0 +1,159 @@
+{
+	"id": "motor.vibration",
+	"version": "0.1.0",
+	"category": "motor",
+	"status": "community",
+	"name": {
+		"zh": "震动电机",
+		"en": "Vibration motor"
+	},
+	"summary": {
+		"zh": "手机里那种小震动：程序一开它就震，可以做解压玩具、提醒器",
+		"en": "The buzz from a phone: switch it on from the program for a fidget toy or a reminder"
+	},
+	"tags": [
+		"vibration",
+		"motor",
+		"震动",
+		"电机",
+		"马达",
+		"解压"
+	],
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C131337",
+			"role": {
+				"zh": "2 脚插座（PH2.0）：插 3V 扁平震动电机（要单独买，带线带插头）",
+				"en": "2-pin PH2.0 socket for a 3 V coin vibration motor (bought separately, with leads and plug)"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "DRV"
+			}
+		},
+		{
+			"key": "Q1",
+			"lcsc": "C20917",
+			"role": {
+				"zh": "MOS 管 AO3400A：开关电机",
+				"en": "MOSFET AO3400A that switches the motor"
+			},
+			"pins": {
+				"D": "DRV",
+				"G": "GATE",
+				"S": "GND"
+			}
+		},
+		{
+			"key": "D1",
+			"lcsc": "C81598",
+			"role": {
+				"zh": "续流二极管：吸收电机断电时的高压",
+				"en": "Flyback diode for the motor"
+			},
+			"pins": {
+				"K": "VCC",
+				"A": "DRV"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "栅极电阻",
+				"en": "Gate resistor"
+			},
+			"pins": {
+				"1": "IN",
+				"2": "GATE"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "栅极下拉：主控还没启动时不乱震",
+				"en": "Gate pull-down so it stays still during boot"
+			},
+			"pins": {
+				"1": "GATE",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "吸收电机的干扰",
+				"en": "Motor noise suppression"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				2.7,
+				3.6
+			],
+			"current": 0.12,
+			"label": {
+				"zh": "启动瞬间约 120mA",
+				"en": "About 120 mA when starting"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"IN": {
+			"kind": "signal",
+			"protocol": "pwm",
+			"direction": "in",
+			"nets": {
+				"IO": "IN"
+			},
+			"supply": "VCC",
+			"vih": 2.5,
+			"maxInput": 5.5,
+			"label": {
+				"zh": "高电平震，PWM 调强弱",
+				"en": "High to vibrate; PWM sets the strength"
+			}
+		}
+	},
+	"notes": [
+		{
+			"zh": "电机不在板子的贴片清单里：买 3V、带 PH2.0 插头的扁平震动电机，插上再用双面胶贴在板子背面",
+			"en": "The motor is not part of the assembled board: buy a 3 V coin motor with a PH2.0 plug, plug it in and stick it to the back"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-23），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-23); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID} = machine.PWM(machine.Pin({PIN:IN}), freq=20000, duty_u16=0)\n\ndef {ID}_buzz(ms, strength=1.0):\n    {ID}.duty_u16(int(65535 * strength))\n    time.sleep_ms(ms)\n    {ID}.duty_u16(0)\n\n{ID}_buzz(200)"
+		},
+		"arduino": {
+			"setup": "pinMode({PIN:IN}, OUTPUT);\ndigitalWrite({PIN:IN}, HIGH);\ndelay(200);\ndigitalWrite({PIN:IN}, LOW);"
+		}
+	},
+	"sim": {
+		"model": "motor"
+	}
+}

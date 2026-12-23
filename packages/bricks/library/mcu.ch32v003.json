@@ -1,0 +1,311 @@
+{
+	"id": "mcu.ch32v003",
+	"version": "0.1.0",
+	"category": "mcu",
+	"status": "community",
+	"name": {
+		"zh": "CH32V003 主控（国产，几毛钱）",
+		"en": "CH32V003 MCU (a few cents)"
+	},
+	"summary": {
+		"zh": "沁恒的国产 RISC-V 芯片，几毛钱一颗，3.3V 和 5V 都能跑；用 C 语言写程序，网页试玩能直接跑编译好的 .hex",
+		"en": "WCH's RISC-V chip costing a few cents, runs from 3.3 or 5 V; programmed in C, and the play page runs the compiled .hex"
+	},
+	"tags": [
+		"ch32",
+		"ch32v003",
+		"沁恒",
+		"wch",
+		"国产",
+		"risc-v",
+		"主控",
+		"单片机",
+		"进阶"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C5187096",
+			"role": {
+				"zh": "CH32V003F4P6（48MHz、16KB Flash、2KB 内存）",
+				"en": "CH32V003F4P6 (48 MHz, 16 KB flash, 2 KB RAM)"
+			},
+			"pins": {
+				"9": "VDD",
+				"7": "GND",
+				"4": "NRST",
+				"18": "SWIO",
+				"1": "PD4",
+				"2": "PD5",
+				"3": "PD6",
+				"5": "PA1",
+				"6": "PA2",
+				"8": "PD0",
+				"10": "PC0",
+				"11": "PC1",
+				"12": "PC2",
+				"13": "PC3",
+				"14": "PC4",
+				"15": "PC5",
+				"16": "PC6",
+				"17": "PC7",
+				"19": "PD2",
+				"20": "PD3"
+			}
+		},
+		{
+			"key": "J1",
+			"lcsc": "C2691448",
+			"role": {
+				"zh": "下载口：接 WCH-LinkE（电源、SWIO、复位、地）",
+				"en": "Programming header for a WCH-LinkE (supply, SWIO, reset, GND)"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "SWIO",
+				"3": "NRST",
+				"4": "GND"
+			}
+		},
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "复位键",
+				"en": "Reset button"
+			},
+			"pins": {
+				"1": "NRST",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "复位上拉",
+				"en": "Reset pull-up"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "NRST"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦，贴着芯片",
+				"en": "Decoupling next to the chip"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "电源储能",
+				"en": "Bulk capacitor"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "复位滤波",
+				"en": "Reset filter"
+			},
+			"pins": {
+				"1": "NRST",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VDD": {
+			"kind": "power-in",
+			"net": "VDD",
+			"voltage": [
+				2.7,
+				5.5
+			],
+			"current": 0.02
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"GPIO": {
+			"kind": "gpio-pool",
+			"supply": "VDD",
+			"vih": {
+				"ratio": 0.7
+			},
+			"maxInput": {
+				"above": 0.3
+			},
+			"internalPullup": true,
+			"pins": [
+				{
+					"net": "PD0",
+					"gpio": 48
+				},
+				{
+					"net": "PC6",
+					"gpio": 38,
+					"caps": [
+						"spi"
+					]
+				},
+				{
+					"net": "PC3",
+					"gpio": 35,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "PC4",
+					"gpio": 36,
+					"caps": [
+						"pwm",
+						"adc"
+					]
+				},
+				{
+					"net": "PD2",
+					"gpio": 50,
+					"caps": [
+						"pwm",
+						"adc"
+					]
+				},
+				{
+					"net": "PD3",
+					"gpio": 51,
+					"caps": [
+						"pwm",
+						"adc"
+					]
+				},
+				{
+					"net": "PD4",
+					"gpio": 52,
+					"caps": [
+						"pwm",
+						"adc"
+					]
+				},
+				{
+					"net": "PC0",
+					"gpio": 32,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "PC5",
+					"gpio": 37
+				},
+				{
+					"net": "PC7",
+					"gpio": 39
+				},
+				{
+					"net": "PC1",
+					"gpio": 33,
+					"caps": [
+						"i2c"
+					]
+				},
+				{
+					"net": "PC2",
+					"gpio": 34,
+					"caps": [
+						"i2c"
+					]
+				},
+				{
+					"net": "PA1",
+					"gpio": 1,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PA2",
+					"gpio": 2,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PD5",
+					"gpio": 53,
+					"caps": [
+						"uart",
+						"adc"
+					],
+					"avoid": {
+						"zh": "串口打印要用",
+						"en": "Used for serial prints"
+					}
+				},
+				{
+					"net": "PD6",
+					"gpio": 54,
+					"caps": [
+						"uart",
+						"adc"
+					],
+					"avoid": {
+						"zh": "串口接收要用",
+						"en": "Used for serial input"
+					}
+				}
+			]
+		}
+	},
+	"notes": [
+		{
+			"zh": "没有 USB：下载程序要一个 WCH-LinkE（几十块钱），第一次玩板子更推荐 ESP32-C3 或 RP2040",
+			"en": "No USB: programming needs a WCH-LinkE; for a first board the ESP32-C3 or RP2040 is easier"
+		},
+		{
+			"zh": "I2C 用 PC1（SDA）、PC2（SCL）；灯串接 PC6 可以用 SPI + DMA 发，不占 CPU",
+			"en": "I2C is on PC1 (SDA) and PC2 (SCL); an LED strip on PC6 can use SPI + DMA"
+		},
+		{
+			"zh": "内存只有 2KB：OLED 整屏缓存就占 1KB",
+			"en": "Only 2 KB of RAM: an OLED frame buffer takes 1 KB"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-23），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-23); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"arduino": {
+			"setup": "Serial.begin(115200);  // PD5 发、PD6 收",
+			"loop": "delay(20);"
+		}
+	},
+	"sim": {
+		"model": "ch32v003"
+	}
+}

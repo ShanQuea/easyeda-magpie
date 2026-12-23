@@ -1,0 +1,281 @@
+{
+	"id": "mcu.stm32g030",
+	"version": "0.1.0",
+	"category": "mcu",
+	"status": "community",
+	"name": {
+		"zh": "STM32G030 主控",
+		"en": "STM32G030 MCU"
+	},
+	"summary": {
+		"zh": "常用的 STM32 入门芯片，便宜、脚少好焊；用 C 语言写程序，网页试玩能直接跑编译好的 .hex",
+		"en": "A popular entry-level STM32: cheap, 20 pins; programmed in C, and the play page runs the compiled .hex"
+	},
+	"tags": [
+		"stm32",
+		"stm32g0",
+		"g030",
+		"主控",
+		"单片机",
+		"arm",
+		"进阶"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C529330",
+			"role": {
+				"zh": "STM32G030F6P6（64MHz、32KB Flash、8KB 内存）",
+				"en": "STM32G030F6P6 (64 MHz, 32 KB flash, 8 KB RAM)"
+			},
+			"pins": {
+				"4": "3V3",
+				"5": "GND",
+				"6": "NRST",
+				"1": "PB7",
+				"20": "PB6",
+				"7": "PA0",
+				"8": "PA1",
+				"9": "PA2",
+				"10": "PA3",
+				"11": "PA4",
+				"12": "PA5",
+				"13": "PA6",
+				"14": "PA7",
+				"15": "PB0",
+				"16": "PA11",
+				"17": "PA12",
+				"18": "SWDIO",
+				"19": "SWCLK"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		},
+		{
+			"key": "J1",
+			"lcsc": "C2691448",
+			"role": {
+				"zh": "下载口：接 ST-Link（3V3、SWDIO、SWCLK、GND）",
+				"en": "Programming header for an ST-Link (3V3, SWDIO, SWCLK, GND)"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "SWDIO",
+				"3": "SWCLK",
+				"4": "GND"
+			}
+		},
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "复位键",
+				"en": "Reset button"
+			},
+			"pins": {
+				"1": "NRST",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦，贴着芯片",
+				"en": "Decoupling next to the chip"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "电源储能",
+				"en": "Bulk capacitor"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "复位滤波",
+				"en": "Reset filter"
+			},
+			"pins": {
+				"1": "NRST",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"3V3": {
+			"kind": "power-in",
+			"net": "3V3",
+			"voltage": [
+				2.0,
+				3.6
+			],
+			"current": 0.02
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"GPIO": {
+			"kind": "gpio-pool",
+			"supply": "3V3",
+			"vih": {
+				"ratio": 0.7
+			},
+			"maxInput": {
+				"above": 0.3
+			},
+			"internalPullup": true,
+			"pins": [
+				{
+					"net": "PA0",
+					"gpio": 0,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PA1",
+					"gpio": 1,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PA4",
+					"gpio": 4,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA5",
+					"gpio": 5,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PA6",
+					"gpio": 6,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA7",
+					"gpio": 7,
+					"caps": [
+						"adc",
+						"pwm",
+						"spi"
+					]
+				},
+				{
+					"net": "PB0",
+					"gpio": 16,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA11",
+					"gpio": 11
+				},
+				{
+					"net": "PA12",
+					"gpio": 12
+				},
+				{
+					"net": "PB7",
+					"gpio": 23,
+					"caps": [
+						"i2c"
+					]
+				},
+				{
+					"net": "PB6",
+					"gpio": 22,
+					"caps": [
+						"i2c"
+					]
+				},
+				{
+					"net": "PA2",
+					"gpio": 2,
+					"caps": [
+						"uart",
+						"adc"
+					],
+					"avoid": {
+						"zh": "串口打印要用",
+						"en": "Used for serial prints"
+					}
+				},
+				{
+					"net": "PA3",
+					"gpio": 3,
+					"caps": [
+						"uart",
+						"adc"
+					],
+					"avoid": {
+						"zh": "串口接收要用",
+						"en": "Used for serial input"
+					}
+				}
+			]
+		}
+	},
+	"notes": [
+		{
+			"zh": "没有 USB：下载程序要一个 ST-Link（十几块钱），第一次玩板子更推荐 ESP32-C3 或 RP2040",
+			"en": "No USB: programming needs an ST-Link; for a first board the ESP32-C3 or RP2040 is easier"
+		},
+		{
+			"zh": "I2C 用 PB7（SDA）、PB6（SCL）；灯串接 PA7 可以用 SPI + DMA 发，不占 CPU",
+			"en": "I2C is on PB7 (SDA) and PB6 (SCL); an LED strip on PA7 can use SPI + DMA"
+		},
+		{
+			"zh": "1、15、19、20 脚里面并了好几个引脚，程序里只能用标出来的那个",
+			"en": "Pins 1, 15, 19 and 20 bond several ports together; use only the one named here"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-23），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-23); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"arduino": {
+			"setup": "Serial.begin(115200);  // PA2 发、PA3 收",
+			"loop": "delay(20);"
+		}
+	},
+	"sim": {
+		"model": "stm32g030"
+	}
+}
