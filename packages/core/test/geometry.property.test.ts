@@ -6,6 +6,7 @@ import { forAll } from './random';
 
 type Rect = Extract<Shape, { kind: 'rect' }>;
 type Capsule = Extract<Shape, { kind: 'capsule' }>;
+type Poly = Extract<Shape, { kind: 'poly' }>;
 
 function rect(r: Rand): Rect {
 	return { kind: 'rect', x: r.snap(-5, 5, 0.05), y: r.snap(-5, 5, 0.05), w: r.snap(0.1, 4, 0.05), h: r.snap(0.1, 4, 0.05) };
@@ -20,9 +21,20 @@ function capsule(r: Rand): Capsule {
 	return { kind: 'capsule', x1, y1, x2, y2, r: r.snap(0.05, 1, 0.05) };
 }
 
-const shape = (r: Rand): Shape => r.bool() ? rect(r) : capsule(r);
+/** 凸多边形焊盘：斜着放的 3–8 边形 */
+function poly(r: Rand): Poly {
+	const [x, y, radius, turn] = [r.snap(-5, 5, 0.05), r.snap(-5, 5, 0.05), r.snap(0.1, 2, 0.05), r.snap(0, 6, 0.1)];
+	const n = r.int(3, 8);
+	return { kind: 'poly', points: Array.from({ length: n }, (_, i): [number, number] => [x + radius * Math.cos(turn + i * 2 * Math.PI / n), y + radius * Math.sin(turn + i * 2 * Math.PI / n)]) };
+}
+
+const shape = (r: Rand): Shape => [rect, capsule, poly][r.int(0, 2)]!(r);
 
 function boxOf(s: Shape): [number, number, number, number] {
+	if (s.kind === 'poly') {
+		const [xs, ys] = [s.points.map(p => p[0]), s.points.map(p => p[1])];
+		return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+	}
 	return s.kind === 'capsule'
 		? [Math.min(s.x1, s.x2) - s.r, Math.min(s.y1, s.y2) - s.r, Math.max(s.x1, s.x2) + s.r, Math.max(s.y1, s.y2) + s.r]
 		: [s.x - s.w / 2, s.y - s.h / 2, s.x + s.w / 2, s.y + s.h / 2];
@@ -37,6 +49,18 @@ function samples(s: Shape, n = 12): Array<[number, number]> {
 		}
 		return out;
 	}
+	if (s.kind === 'poly') {
+		const mid = [0, 1].map(k => s.points.reduce((sum, p) => sum + p[k]!, 0) / s.points.length) as [number, number];
+		s.points.forEach((a, i) => {
+			const b = s.points[(i + 1) % s.points.length]!;
+			for (let t = 0; t <= n; t++) {
+				const e = [a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n] as const;
+				for (const k of [0, 0.5, 1])
+					out.push([mid[0] + (e[0] - mid[0]) * k, mid[1] + (e[1] - mid[1]) * k]);
+			}
+		});
+		return out;
+	}
 	for (let i = 0; i <= n; i++) {
 		const cx = s.x1 + (s.x2 - s.x1) * i / n;
 		const cy = s.y1 + (s.y2 - s.y1) * i / n;
@@ -47,6 +71,8 @@ function samples(s: Shape, n = 12): Array<[number, number]> {
 }
 
 function move(s: Shape, dx: number, dy: number): Shape {
+	if (s.kind === 'poly')
+		return { ...s, points: s.points.map(([x, y]): [number, number] => [x + dx, y + dy]) };
 	return s.kind === 'rect'
 		? { ...s, x: s.x + dx, y: s.y + dy }
 		: { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy };
