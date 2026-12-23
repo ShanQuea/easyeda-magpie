@@ -165,16 +165,17 @@ function buildBoard(pcb: LogDoc, footprintDocs: LogDoc[], live?: LiveParts): Boa
 	}
 
 	let outline: Board['outline'];
-	for (const r of [...all('POLY'), ...all('LINE'), ...all('ARC')]) {
-		if (r.data.layerId !== OUTLINE)
-			continue;
+	const edges = [...all('POLY'), ...all('LINE'), ...all('ARC')].filter(r => r.data.layerId === OUTLINE);
+	for (const r of edges) {
 		const box = r.type === 'POLY' ? pathBox(r.data.path) : [r.data.startX, r.data.startY, r.data.endX, r.data.endY].every(Number.isFinite) ? boxOf([[r.data.startX, r.data.startY], [r.data.endX, r.data.endY]]) : undefined;
 		if (box)
 			outline = merge(outline, box.map(v => v * MM) as [number, number, number, number]);
 	}
+	const outlineShape = edges.length === 1 && edges[0]!.type === 'POLY' ? shapeOf(edges[0]!.data.path) : undefined;
 
 	return {
 		outline,
+		...outlineShape && { outlineShape },
 		copperLayers,
 		layerIds,
 		copperThickness,
@@ -323,6 +324,7 @@ export function withLivePads(pads: BoardPad[], live: LivePad[]): BoardPad[] {
 		const dx = x - p.x;
 		const dy = y - p.y;
 		let { width, height } = p;
+		let polygon = p.polygon?.map(([px, py]) => [px + dx, py + dy] as [number, number]);
 		const [kind, w, h] = lp.shape ?? [];
 		if (kind !== 'POLYGON' && typeof w === 'number' && typeof h === 'number' && w > 0 && h > 0) {
 			const r = (lp.rotation * Math.PI) / 180;
@@ -330,8 +332,12 @@ export function withLivePads(pads: BoardPad[], live: LivePad[]): BoardPad[] {
 			const s = Math.abs(Math.sin(r));
 			width = (w * c + h * s) * MM;
 			height = (w * s + h * c) * MM;
+			if (Math.min(c, s) > 0.01) {
+				const [cos, sin] = [Math.cos(r), Math.sin(r)];
+				polygon = [[-w, -h], [w, -h], [w, h], [-w, h]].map(([u, v]) => [x + (u! * cos - v! * sin) / 2 * MM, y + (u! * sin + v! * cos) / 2 * MM] as [number, number]);
+			}
 		}
-		return { ...p, x, y, width, height, ...p.polygon && { polygon: p.polygon.map(([px, py]) => [px + dx, py + dy] as [number, number]) } };
+		return { ...p, x, y, width, height, ...polygon && { polygon } };
 	});
 }
 
@@ -443,6 +449,17 @@ export function pathBox(path: unknown): Box | undefined {
 	if (Array.isArray(path[0]))
 		return path.reduce<Box | undefined>((acc, sub) => merge(acc, pathBox(sub)), undefined);
 	return boxOf(pathPoints(path));
+}
+
+function shapeOf(path: unknown): Array<[number, number]> | undefined {
+	if (!Array.isArray(path) || Array.isArray(path[0]) || path.some(t => typeof t === 'string' && t !== 'L'))
+		return undefined;
+	const points = pathPoints(path).map(([x, y]): [number, number] => [x * MM, y * MM]);
+	const first = points[0];
+	const last = points.at(-1);
+	if (first && last && points.length > 1 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6)
+		points.pop();
+	return points.length >= 3 ? points : undefined;
 }
 
 export function pathPoints(path: unknown[]): Array<[number, number]> {

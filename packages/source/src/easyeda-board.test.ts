@@ -80,6 +80,18 @@ describe('嘉立创工程日志', () => {
 		expect(out[1]!.polygon![0]![1]).toBeCloseTo(-0.5);
 	});
 
+	it('斜放的矩形焊盘带上真实的四个角，外接矩形照旧；横平竖直的不带', () => {
+		const pad = { number: '1', net: 'A', x: 0, y: 0, width: 1, height: 1, layer: 'top' as const };
+		const [slanted] = withLivePads([pad], [{ number: '1', x: 100, y: 200, rotation: 45, shape: ['RECT', 40, 20, 0] }]);
+		const p = slanted!.polygon!;
+		expect(p).toHaveLength(4);
+		expect(Math.hypot(p[1]![0] - p[0]![0], p[1]![1] - p[0]![1])).toBeCloseTo(40 * 0.0254);
+		expect(Math.hypot(p[2]![0] - p[1]![0], p[2]![1] - p[1]![1])).toBeCloseTo(20 * 0.0254);
+		expect((p[0]![0] + p[2]![0]) / 2).toBeCloseTo(slanted!.x);
+		expect(Math.max(...p.map(q => q[0])) - Math.min(...p.map(q => q[0]))).toBeCloseTo(slanted!.width);
+		expect(withLivePads([pad], [{ number: '1', x: 0, y: 0, rotation: 90, shape: ['RECT', 40, 20, 0] }])[0]).not.toHaveProperty('polygon');
+	});
+
 	it('异形焊盘的轮廓有的相对焊盘中心、有的是封装坐标，两种都落在焊盘上', () => {
 		const square = (cx: number, cy: number) => [cx - 10, cy - 20, 'L', cx + 10, cy - 20, cx + 10, cy + 20, cx - 10, cy + 20];
 		const doc = [

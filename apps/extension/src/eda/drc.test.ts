@@ -43,10 +43,10 @@ describe('写回 PCB 和运行 DRC', () => {
 		await expect(setCopperLayerCount(4)).rejects.toThrow('did not apply');
 	}, 10_000);
 
-	it('keeps the original line if creating a replacement segment fails', async () => {
+	it('puts the original line back if creating a replacement segment fails', async () => {
 		const def = { net: 'VBUS', layer: 1, x1: 0, y1: 0, x2: 80, y2: 0, width: 8 };
-		const remove = vi.fn(async () => true);
-		const create = vi.fn().mockResolvedValueOnce({ getState_PrimitiveId: () => 'new-1' }).mockResolvedValueOnce(undefined);
+		const remove = vi.fn(async (_ids: string | string[]) => true);
+		const create = vi.fn().mockResolvedValueOnce({ getState_PrimitiveId: () => 'new-1' }).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ getState_PrimitiveId: () => 'restored' });
 		vi.stubGlobal('eda', {
 			dmt_Pcb: { getCurrentPcbInfo: async () => ({ uuid: 'pcb' }) },
 			dmt_SelectControl: { getCurrentDocumentInfo: async () => ({ uuid: 'pcb' }) },
@@ -67,7 +67,8 @@ describe('写回 PCB 和运行 DRC', () => {
 			},
 		});
 		await expect(patchTrack('e829', def, [[10, -10], [70, -10]])).rejects.toThrow('did not create');
-		expect(remove).toHaveBeenCalledExactlyOnceWith(['new-1']);
+		expect(remove.mock.calls).toEqual([['e829'], [['new-1']]]);
+		expect(create).toHaveBeenLastCalledWith('VBUS', 1, 0, 0, 80, 0, 8, false);
 	});
 
 	it('moves only the matching visible silkscreen attribute and reports an unchanged position', async () => {
@@ -317,6 +318,9 @@ describe('dRC 汇总', () => {
 		const leaf = { errorObjType: 'SMD Pad to Track', obj1: { typeName: 'Track', suffix: '(USB_DN): e1838' }, obj2: { typeName: 'SMD Pad', suffix: ': U2_31' }, layer: 'Top Layer', explanation: { param: { minDistance: '4.2mil', shouldBe: '>= 6mil' } }, pos: { x: 209.85, y: -93.71 } };
 		const r = summarizeDrc([{ name: 'Clearance Error', list: [{ name: 'SMD Pad to Track', list: [leaf] }] }]);
 		expect(r.categories[0]!.samples).toEqual(['SMD Pad to Track: Track(USB_DN): e1838 - SMD Pad: U2_31 4.2mil, should be >= 6mil on Top Layer at (209.8, -93.7)']);
+		const [spot] = r.categories[0]!.spots!;
+		expect(spot!.x).toBeCloseTo(53.3);
+		expect(spot!.y).toBeCloseTo(-23.8);
 	});
 
 	it('空数组就是通过', () => {

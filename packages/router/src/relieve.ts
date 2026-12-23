@@ -3,7 +3,7 @@ import type { Board, Track } from '@jlc-magpie/model';
 import type { RouteOutput } from './convert';
 import type { RouteTask } from './task';
 import { boxGap, copperOf, gap, sharedLayers } from '@jlc-magpie/core';
-import { withRouting } from './check';
+import { GAP_SPARE, withLoosePads, withRouting } from './check';
 
 export interface RelieveResult extends RouteOutput {
 	/** 最后还比计划窄的段 */
@@ -15,7 +15,7 @@ export interface RelieveResult extends RouteOutput {
 export function relieve(board: Board, task: RouteTask, plan: RoutingPlan, out: RouteOutput): RelieveResult {
 	const planned = new Map(plan.nets.map(n => [n.net, n.width]));
 	const targetOf = (t: Track) => planned.get(t.net!) ?? plan.defaults.width;
-	const fixed = copperOf(withRouting(board, task, { tracks: [], vias: out.vias }));
+	const fixed = copperOf(withLoosePads(withRouting(board, task, { tracks: [], vias: out.vias })));
 	const widest = (tracks: Track[]) => copperOf({ ...board, components: [], vias: [], tracks: tracks.map(t => ({ ...t, width: Math.max(t.width, targetOf(t)) })) });
 	const protectedNets = new Set(task.preferFullWidth);
 	const obstacles = [...fixed, ...widest(out.tracks)];
@@ -40,7 +40,7 @@ export function relieve(board: Board, task: RouteTask, plan: RoutingPlan, out: R
 				continue;
 			room = Math.min(room, gap(c.shape, shape).d - task.clearance);
 		}
-		const fit = Math.floor(2 * room * 1000) / 1000;
+		const fit = Math.floor(2 * (room - GAP_SPARE) * 1000) / 1000;
 		const width = Math.max(Math.min(floor, t.width), Math.min(want, fit));
 		if (width < target - 1e-6)
 			narrowed.push({ net: t.net!, width, planned: target });

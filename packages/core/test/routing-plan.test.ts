@@ -33,6 +33,19 @@ describe('布线计划', () => {
 		expect(p.nets.at(-1)!.class).toBe('ground');
 	});
 
+	it('晶振串着限流电阻时，电阻到芯片那段也按时钟布；电阻后面还接着别的就不算', () => {
+		const build = (extra: boolean) => {
+			const b = new SnapshotBuilder()
+				.ic('U1', { VDD: '+3V3', GND: 'GND', XIN: 'XA', XOUT: 'CHIP_B' })
+				.part('crystal', 'Y1', ['XA', 'XB'])
+				.r('R1', '1k', 'XB', 'CHIP_B');
+			return (extra ? b.r('R2', '1k', 'CHIP_B', 'OTHER') : b).build();
+		};
+		const of = (extra: boolean) => cls(routingPlan(createAnalysisContext(build(extra), resolveConfig())), 'CHIP_B');
+		expect(of(false)).toBe('clock');
+		expect(of(true)).toBe('signal');
+	});
+
 	it('开关节点算吵的，时钟、模拟、差分算怕吵的，让出距离按 3W 原则跟着线宽走', () => {
 		const p = plan();
 		expect(p.noisy).toContain('SW');

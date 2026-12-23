@@ -2,7 +2,8 @@ import type { Board, BoardPad, CopperLayer } from '@jlc-magpie/model';
 
 export type Shape
 	= | { kind: 'capsule'; x1: number; y1: number; x2: number; y2: number; r: number }
-		| { kind: 'rect'; x: number; y: number; w: number; h: number };
+		| { kind: 'rect'; x: number; y: number; w: number; h: number }
+		| { kind: 'poly'; points: Array<[number, number]> };
 
 export interface Copper {
 	what: 'track' | 'via' | 'pad';
@@ -30,8 +31,8 @@ export function copperOf(board: Board): Copper[] {
 		for (const p of c.pads) {
 			if (!p.net)
 				continue;
-			for (const shape of padShapes(p))
-				out.push({ ...make('pad', p.net, p.layer === 'all' ? 'all' : [p.layer], shape), ref: c.ref, pad: p.number });
+			const shape: Shape = p.polygon && p.polygon.length >= 3 ? { kind: 'poly', points: p.polygon } : { kind: 'rect', x: p.x, y: p.y, w: p.width, h: p.height };
+			out.push({ ...make('pad', p.net, p.layer === 'all' ? 'all' : [p.layer], shape), ref: c.ref, pad: p.number });
 		}
 	}
 	return out;
@@ -93,7 +94,9 @@ function union(spans: Array<[number, number]>): Array<[number, number]> {
 function make(what: Copper['what'], net: string, layers: Copper['layers'], shape: Shape): Copper {
 	const box: Copper['box'] = shape.kind === 'capsule'
 		? [Math.min(shape.x1, shape.x2) - shape.r, Math.min(shape.y1, shape.y2) - shape.r, Math.max(shape.x1, shape.x2) + shape.r, Math.max(shape.y1, shape.y2) + shape.r]
-		: [shape.x - shape.w / 2, shape.y - shape.h / 2, shape.x + shape.w / 2, shape.y + shape.h / 2];
+		: shape.kind === 'poly'
+			? [Math.min(...shape.points.map(p => p[0])), Math.min(...shape.points.map(p => p[1])), Math.max(...shape.points.map(p => p[0])), Math.max(...shape.points.map(p => p[1]))]
+			: [shape.x - shape.w / 2, shape.y - shape.h / 2, shape.x + shape.w / 2, shape.y + shape.h / 2];
 	return { what, net, layers, shape, box };
 }
 
@@ -117,6 +120,8 @@ export function gap(a: Shape, b: Shape): { d: number; x: number; y: number } {
 		const dy = Math.max(0, Math.abs(a.y - b.y) - (a.h + b.h) / 2);
 		return { d: Math.hypot(dx, dy), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 	}
+	if (a.kind === 'poly' || b.kind === 'poly')
+		return outlineGap(a, b);
 	if (a.kind === 'rect')
 		return gap(b, a);
 	const s1: Seg = [a.x1, a.y1, a.x2, a.y2];
@@ -144,6 +149,39 @@ export function gap(a: Shape, b: Shape): { d: number; x: number; y: number } {
 }
 
 type Seg = [number, number, number, number];
+
+function outlineGap(a: Shape, b: Shape): { d: number; x: number; y: number } {
+	const [ea, eb] = [edges(a), edges(b)];
+	for (const [s, o] of [[ea, b], [eb, a]] as const) {
+		const [x, y] = s[0]!;
+		if (o.kind !== 'capsule' && holds(edges(o), x, y))
+			return { d: 0, x, y };
+	}
+	let best = { d: Infinity, x: 0, y: 0 };
+	for (const p of ea) {
+		for (const q of eb) {
+			const m = segSeg(p, q);
+			if (m.d < best.d)
+				best = m;
+		}
+	}
+	const r = (s: Shape) => s.kind === 'capsule' ? s.r : 0;
+	return { d: Math.max(0, best.d - r(a) - r(b)), x: best.x, y: best.y };
+}
+
+function edges(s: Shape): Seg[] {
+	if (s.kind === 'capsule')
+		return [[s.x1, s.y1, s.x2, s.y2]];
+	const pts: Array<[number, number]> = s.kind === 'poly'
+		? s.points
+		: [[s.x - s.w / 2, s.y - s.h / 2], [s.x + s.w / 2, s.y - s.h / 2], [s.x + s.w / 2, s.y + s.h / 2], [s.x - s.w / 2, s.y + s.h / 2]];
+	return pts.map(([x, y], i) => [x, y, ...pts[(i + 1) % pts.length]!]);
+}
+
+/** 点在不在轮廓里（奇偶规则） */
+function holds(outline: Seg[], x: number, y: number): boolean {
+	return outline.filter(([x1, y1, x2, y2]) => (y1 > y) !== (y2 > y) && x < x1 + (y - y1) / (y2 - y1) * (x2 - x1)).length % 2 === 1;
+}
 
 function segSeg(p: Seg, q: Seg): { d: number; x: number; y: number } {
 	if (cross(p, q))

@@ -3,8 +3,9 @@ import type { Board, Track } from '@jlc-magpie/model';
 import type { Tool } from './tools';
 import { copperOf, gap } from '@jlc-magpie/core';
 import { verifyPcbDrc } from './measure-tools';
-import { routingBoardKey } from './routing-diagnostics';
+import { routingBoardChanges, routingBoardKey } from './routing-diagnostics';
 import { draw } from './tools';
+import { settleTracks } from './track-tools';
 
 type Point = [number, number];
 const MM = 0.0254;
@@ -79,7 +80,7 @@ export function trackDetours(board: Board, track: Track, holeClearance: number, 
 		}
 		const nearest = (target: Shape) => Math.min(...segments.map(segment => gap(segment, target).d));
 		return contacts.every(c => nearest(c.shape) <= EPS)
-			&& others.every(c => nearest(c.shape) >= copperMin - EPS)
+			&& others.every(c => nearest(c.shape) >= copperMin - 1e-4)
 			&& holes.every(hole => nearest(hole) >= holeClearance - EPS);
 	});
 }
@@ -90,7 +91,7 @@ export const repairTrackTool: Tool = {
 	input: {
 		type: 'object',
 		properties: {
-			id: { type: 'string', description: 'Native track primitive ID, e.g. e829' },
+			id: { type: 'string', description: 'Track ID from get_tracks or the ids of a run_drc sample, e.g. fd06393199289786 (not the e829-style screen label)' },
 			offset: { type: 'number', description: 'Signed detour offset from the preview, in mm' },
 			waypoints: { type: 'array', items: { type: 'array' }, description: 'One to 32 intermediate [x,y] points in board-relative mm, excluding the fixed endpoints. Alternative to offset.' },
 			holeClearance: { type: 'number', description: 'Optional stricter slot/hole clearance target in mm from the DRC rule' },
@@ -112,7 +113,9 @@ export const repairTrackTool: Tool = {
 				applied: false,
 				id: input.id,
 				reason: track ? 'track_has_no_net' : 'track_not_found',
-				next: 'Check the exact object and ID in the current PCB native DRC results. This tool only edits straight copper tracks with a net. Do not retry the same ID unless the active PCB or DRC result changes.',
+				next: /^e\d+$/i.test(input.id)
+					? 'That is an EasyEDA screen label, not a track ID. Use the ids listed at the end of the run_drc sample, or get_tracks.'
+					: 'Check the exact object and ID in the current PCB native DRC results. This tool only edits straight copper tracks with a net. Do not retry the same ID unless the active PCB or DRC result changes.',
 			};
 		}
 		const layer = board.layerIds?.[track.layer];
@@ -151,21 +154,24 @@ export const repairTrackTool: Tool = {
 			throw new Error('This host must support local track edits and native DRC');
 		const patch = workspace.host.patchTrack;
 		const previewKey = routingBoardKey(board);
-		let written: Awaited<ReturnType<typeof patch>> | undefined;
+		let written: Awaited<ReturnType<typeof patch>> & Awaited<ReturnType<typeof settleTracks>> | undefined;
 		const result = await draw(ctx, 'patchTrack', [
 			ctx.locale === 'zh' ? `局部改线 ${track.id} (${track.net})，保持原线宽和两端接点` : `Detour ${track.id} (${track.net}), keeping width and both endpoints`,
 			ctx.locale === 'zh' ? '如原生 DRC 持续报连接错误，保存 PCB 并重开该标签页后复查' : 'If native connection errors persist, save and reopen the PCB tab for a final DRC',
 		], async () => {
 			await workspace.refresh({ pcbOnly: true });
 			const latest = workspace.snapshot?.board;
-			if (!latest || routingBoardKey(latest) !== previewKey)
+			if (!latest || routingBoardChanges(previewKey, routingBoardKey(latest)).length)
 				throw new Error('PCB changed after preview. Preview the repair again.');
 			written = await patch(track.id!, { net: track.net!, layer, x1: track.x1 / MM, y1: track.y1 / MM, x2: track.x2 / MM, y2: track.y2 / MM, width: track.width / MM }, choice.points.map(([x, y]) => [x / MM, y / MM]));
+			const path: Point[] = [[track.x1, track.y1], ...choice.points, [track.x2, track.y2]];
+			const want = path.slice(1).map(([x2, y2], i): Track => ({ net: track.net, layer: track.layer, width: track.width, x1: path[i]![0], y1: path[i]![1], x2, y2 }));
+			written = { ...written, ...await settleTracks(ctx, latest, [track], want) };
 		});
 		if (!result.applied)
 			return result;
 		workspace.routed = undefined;
 		const verification = await verifyPcbDrc(workspace, true).catch((error: unknown) => ({ passed: false, error: String(error) }));
-		return { ...result, written, verification };
+		return { ...result, written, verification, ...written?.mismatch && { next: 'The PCB does not match the detour (written.mismatch). Read it with get_tracks and fix those segments with edit_tracks.' } };
 	},
 };

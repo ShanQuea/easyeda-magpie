@@ -98,12 +98,14 @@ export async function runSchematicDrc(): Promise<DrcResult> {
 }
 
 export function summarizeDrc(tree: unknown): DrcResult {
-	const groups = new Map<string, { count: number; samples: string[]; nets: Record<string, number>; objectIds: Set<string> }>();
+	const groups = new Map<string, { count: number; samples: string[]; spots: Array<{ ids: string[]; x?: number; y?: number }>; nets: Record<string, number>; objectIds: Set<string> }>();
 	const add = (category: string, leaf: unknown) => {
-		const g = groups.get(category) ?? { count: 0, samples: [], nets: {}, objectIds: new Set<string>() };
+		const g = groups.get(category) ?? { count: 0, samples: [], spots: [], nets: {}, objectIds: new Set<string>() };
 		g.count++;
-		if (g.samples.length < SAMPLES)
+		if (g.samples.length < SAMPLES) {
 			g.samples.push(describe(leaf));
+			g.spots.push(spotOf(leaf));
+		}
 		const entry = leaf as { net?: unknown; netName?: unknown; obj1?: DrcObject; obj2?: DrcObject; objs?: unknown } | undefined;
 		if (Array.isArray(entry?.objs)) {
 			for (const id of entry.objs) {
@@ -153,9 +155,19 @@ export function summarizeDrc(tree: unknown): DrcResult {
 		count: g.count,
 		samples: g.samples,
 		...Object.keys(g.nets).length && { nets: g.nets },
+		...g.spots.some(s => s.ids.length || s.x !== undefined) && { spots: g.spots },
 		...g.objectIds.size && { objectIds: [...g.objectIds] },
 	}));
 	return { passed: !categories.length, total: categories.reduce((s, c) => s + c.count, 0), categories };
+}
+
+/** PCB 画布坐标的单位是 10mil */
+const CANVAS_MM = 0.254;
+
+function spotOf(leaf: unknown): { ids: string[]; x?: number; y?: number } {
+	const e = leaf as { obj1?: unknown; objs?: unknown; pos?: { x?: unknown; y?: unknown } } | undefined;
+	const ids = Array.isArray(e?.objs) ? e.objs.filter((id): id is string => typeof id === 'string' && !!id) : [];
+	return { ids, ...e?.obj1 !== undefined && typeof e.pos?.x === 'number' && typeof e.pos.y === 'number' && { x: e.pos.x * CANVAS_MM, y: e.pos.y * CANVAS_MM } };
 }
 
 interface DrcObject { typeName?: string; suffix?: string; net?: unknown; netName?: unknown }

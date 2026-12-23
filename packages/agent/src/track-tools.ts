@@ -47,6 +47,66 @@ function matches(t: Track, sel: Selector): boolean {
 		&& (!sel.box || crossesBox(t, sel.box));
 }
 
+const SAME = 0.01;
+
+function sameTrack(a: Track, b: Track): boolean {
+	const ends = (p: Track, q: Track) => Math.hypot(p.x1 - q.x1, p.y1 - q.y1) < SAME && Math.hypot(p.x2 - q.x2, p.y2 - q.y2) < SAME;
+	return a.net === b.net && a.layer === b.layer && Math.abs(a.width - b.width) < SAME && (ends(a, b) || ends(a, { ...b, x1: b.x2, y1: b.y2, x2: b.x1, y2: b.y1 }));
+}
+
+function drawnOn(board: Board, t: Track): boolean {
+	const mine = board.tracks.filter(o => o.net === t.net && o.layer === t.layer && o.width >= t.width - SAME);
+	return [0, 0.25, 0.5, 0.75, 1].every((k) => {
+		const [x, y] = [t.x1 + k * (t.x2 - t.x1), t.y1 + k * (t.y2 - t.y1)];
+		return mine.some((o) => {
+			const [dx, dy] = [o.x2 - o.x1, o.y2 - o.y1];
+			const len2 = dx * dx + dy * dy;
+			const u = len2 ? Math.max(0, Math.min(1, ((x - o.x1) * dx + (y - o.y1) * dy) / len2)) : 0;
+			return Math.hypot(x - o.x1 - u * dx, y - o.y1 - u * dy) < SAME;
+		});
+	});
+}
+
+export function trackDraft(board: Board, tracks: Track[], vias: Via[] = []): RoutingDraft {
+	const ids = board.layerIds!;
+	return {
+		tracks: tracks.map(t => ({ net: t.net!, layer: ids[t.layer]!, x1: mil(t.x1), y1: mil(t.y1), x2: mil(t.x2), y2: mil(t.y2), width: mil(t.width) })),
+		vias: vias.map(v => ({ net: v.net!, x: mil(v.x), y: mil(v.y), diameter: mil(v.diameter), drill: mil(v.drill) })),
+		remove: [],
+	};
+}
+
+export async function settleTracks(ctx: ToolContext, before: Board, gone: Track[], want: Track[]): Promise<{ corrected?: string[]; mismatch?: string[] }> {
+	const { workspace } = ctx;
+	const kept = new Set(before.tracks.filter(t => !gone.some(g => g.id === t.id)).map(t => t.id));
+	const compare = async () => {
+		await workspace.refresh({ pcbOnly: true });
+		const board = workspace.snapshot?.board;
+		if (!board)
+			throw new Error(`The edit was written but the PCB could not be read back (${workspace.boardStatus}). Check it with get_tracks.`);
+		return {
+			board,
+			back: board.tracks.filter(t => !kept.has(t.id) && gone.some(g => sameTrack(g, t)) && !want.some(w => sameTrack(w, t))),
+			missing: want.filter(w => !drawnOn(board, w)),
+		};
+	};
+	const list = (board: Board, d: { back: Track[]; missing: Track[] }) => [
+		...d.back.map(t => `still there: ${describeTrack(t, board)}`),
+		...d.missing.map(t => `not drawn: ${describeTrack({ ...t, id: undefined }, board)}`),
+	];
+	const first = await compare();
+	if (!first.back.length && !first.missing.length)
+		return {};
+	const back = first.back.filter(t => t.id);
+	if (back.length && workspace.host.deleteTracks)
+		await workspace.host.deleteTracks(back.map(t => ({ id: t.id!, net: t.net })));
+	if (first.missing.length && workspace.host.drawRouting)
+		await workspace.host.drawRouting(trackDraft(first.board, first.missing));
+	const second = await compare();
+	const left = list(second.board, second);
+	return left.length ? { mismatch: left } : { corrected: list(first.board, first) };
+}
+
 export function copperClearance(base: Board, added: { tracks: Track[]; vias: Via[] }, clearance: number) {
 	const [ox, oy, ox2, oy2] = base.outline!;
 	const edge = base.rules?.edge ?? 0;
@@ -76,7 +136,7 @@ export function copperClearance(base: Board, added: { tracks: Track[]; vias: Via
 				continue;
 			const hit = gap(item.shape, other.shape);
 			minGap = Math.min(minGap, hit.d);
-			if (hit.d < clearance - 1e-3)
+			if (hit.d < clearance - 1e-4)
 				violations.push(`${item.net} ↔ ${other.net === unassigned ? `${other.ref ?? ''}.${other.pad ?? 'unassigned'}` : other.net}: ${mm(hit.d)}mm at ${at(hit.x, hit.y)}, need ${mm(clearance)}mm`);
 		}
 	}
@@ -144,7 +204,7 @@ export const trackTools: Tool[] = [
 - delete: true removes them (stubs, a detour you will redraw);
 - path: with exactly one id, redraw that segment from its start through these points to its end (keeps both ends, so it stays connected);
 - tidy: true straightens the selected tracks into horizontal/vertical runs with small 45° corners without touching other nets, keeping pads, vias and branch points fixed.
-add draws new polylines and vias (as draw_copper). Ops run in order on the result of the previous ones. Everything is checked on the edited board before writing: clearance of every new or changed segment, and which nets are disconnected or newly connected compared with now. preview: true checks and shows a picture without writing. Refuses clearance violations unless allowClearanceWarning, and refuses to disconnect a net unless allowOpen. New copper is written before the old is removed. The user is asked to confirm.`,
+add draws new polylines and vias (as draw_copper). Ops run in order on the result of the previous ones. Everything is checked on the edited board before writing: clearance of every new or changed segment, and which nets are disconnected or newly connected compared with now. preview: true checks and shows a picture without writing. Refuses clearance violations unless allowClearanceWarning, and refuses to disconnect a net unless allowOpen. The result is read back from the PCB: lines that came back or went missing are corrected once, and anything still wrong is listed under mismatch. The user is asked to confirm.`,
 		input: {
 			type: 'object',
 			properties: {
@@ -300,26 +360,31 @@ add draws new polylines and vias (as draw_copper). Ops run in order on the resul
 				...check.violations.length ? [zh ? `注意：${check.violations.length} 处小于默认净距` : `Note: ${check.violations.length} spots tighter than the clearance rule`] : [],
 				...opened.length ? [zh ? `注意：改完 ${opened.join('、')} 暂时断开` : `Note: leaves ${opened.join(', ')} disconnected`] : [],
 			];
-			let written: { tracks?: number; vias?: number; deleted?: number; skipped?: string[] } = {};
+			let written: { tracks?: number; vias?: number; deleted?: number; skipped?: string[]; corrected?: string[]; mismatch?: string[] } = {};
 			const result = await draw(ctx, 'drawRouting', lines, async () => {
-				const ids = board.layerIds!;
-				const draft: RoutingDraft = {
-					tracks: fresh.map(t => ({ net: t.net!, layer: ids[t.layer]!, x1: mil(t.x1), y1: mil(t.y1), x2: mil(t.x2), y2: mil(t.y2), width: mil(t.width) })),
-					vias: newVias.map(v => ({ net: v.net!, x: mil(v.x), y: mil(v.y), diameter: mil(v.diameter), drill: mil(v.drill) })),
-					remove: [],
-				};
-				if (draft.tracks.length || draft.vias.length) {
-					const drawn = await ctx.workspace.host.drawRouting!(draft);
-					written = { tracks: drawn.tracks, vias: drawn.vias };
-				}
+				const { host } = ctx.workspace;
+				let gone = removed;
 				if (removed.length) {
-					const gone = await ctx.workspace.host.deleteTracks!(removed.map(t => ({ id: t.id!, net: t.net })));
-					written = { ...written, deleted: gone.deleted.length, ...gone.skipped.length && { skipped: gone.skipped } };
+					const { deleted, skipped } = await host.deleteTracks!(removed.map(t => ({ id: t.id!, net: t.net })));
+					gone = removed.filter(t => deleted.includes(t.id!));
+					written = { deleted: deleted.length, ...skipped.length && { skipped } };
 				}
+				const draft = trackDraft(board, fresh, newVias);
+				if (draft.tracks.length || draft.vias.length) {
+					try {
+						const drawn = await host.drawRouting!(draft);
+						written = { ...written, tracks: drawn.tracks, vias: drawn.vias };
+					}
+					catch (error) {
+						const restored = !gone.length || await host.drawRouting!(trackDraft(board, gone)).then(r => r.tracks === gone.length, () => false);
+						throw new Error(`${error instanceof Error ? error.message : String(error)}. ${restored ? 'The old tracks were put back.' : 'The old tracks could not be put back; check the live PCB with get_tracks.'}`);
+					}
+				}
+				written = { ...written, ...await settleTracks(ctx, board, gone, fresh) };
 			});
 			if (!result.applied)
 				return result;
-			return { ...result, written, ...report, next: 'run_drc to confirm; get_layout to look at it.' };
+			return { ...result, written, ...report, next: written.mismatch ? 'The PCB does not match the edit (written.mismatch). Read it with get_tracks and fix those segments before anything else.' : 'run_drc to confirm; get_layout to look at it.' };
 		},
 	},
 ];
