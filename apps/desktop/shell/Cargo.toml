@@ -1,0 +1,22 @@
+[package]
+name = "magpie-desktop"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+resolver = "3"
+description = "灵鹊桌面端外壳：开窗口、起后台"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"
+strip = true
