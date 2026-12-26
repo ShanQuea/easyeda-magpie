@@ -1,0 +1,109 @@
+{
+	"id": "sensor.aht20",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "温湿度传感器 AHT20",
+		"en": "AHT20 temperature & humidity sensor"
+	},
+	"summary": {
+		"zh": "测房间的温度和湿度，精度 ±0.3℃",
+		"en": "Measures room temperature and humidity, ±0.3 °C"
+	},
+	"tags": [
+		"aht20",
+		"温度",
+		"湿度",
+		"传感器",
+		"i2c"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C2757850",
+			"role": {
+				"zh": "AHT20 温湿度芯片",
+				"en": "AHT20 sensor"
+			},
+			"pins": {
+				"VDD|VCC": "VDD",
+				"GND|VSS": "GND",
+				"SDA": "SDA",
+				"SCL": "SCL"
+			},
+			"noConnect": [
+				"?NC"
+			]
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VDD": {
+			"kind": "power-in",
+			"net": "VDD",
+			"voltage": [
+				2.2,
+				5.5
+			],
+			"current": 0.001
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"I2C": {
+			"kind": "signal",
+			"protocol": "i2c",
+			"direction": "bidir",
+			"nets": {
+				"SDA": "SDA",
+				"SCL": "SCL"
+			},
+			"supply": "VDD",
+			"address": [
+				56
+			],
+			"maxInput": {
+				"above": 0.3
+			}
+		}
+	},
+	"place": { "away": ["power", "mcu"] },
+	"notes": [
+		{
+			"zh": "远离稳压芯片和主控这些发热的件，旁边开槽隔热更准",
+			"en": "Keep it away from the regulator and MCU; a slot around it improves accuracy"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"setup": "i2c.writeto(0x38, b'\\xbe\\x08\\x00')\ntime.sleep_ms(10)\n{ID}_at = time.ticks_ms()",
+			"loop": "if time.ticks_diff(time.ticks_ms(), {ID}_at) > 2000:\n    {ID}_at = time.ticks_ms()\n    i2c.writeto(0x38, b'\\xac\\x33\\x00')\n    time.sleep_ms(80)\n    d = i2c.readfrom(0x38, 6)\n    rh = ((d[1] << 12) | (d[2] << 4) | (d[3] >> 4)) * 100 / 1048576\n    temp = (((d[3] & 0x0F) << 16) | (d[4] << 8) | d[5]) * 200 / 1048576 - 50\n    print('{ID}', round(temp, 1), 'C', round(rh, 1), '%')"
+		},
+		"arduino": {
+			"globals": "unsigned long {ID}_at = 0;\n\nvoid {ID}_read() {\n  Wire.beginTransmission(0x38);\n  Wire.write(0xAC);\n  Wire.write(0x33);\n  Wire.write((uint8_t)0x00);\n  Wire.endTransmission();\n  delay(80);\n  uint8_t d[6];\n  Wire.requestFrom(0x38, 6);\n  for (int i = 0; i < 6; i++)\n    d[i] = Wire.read();\n  unsigned long rh = ((unsigned long)d[1] << 12) | ((unsigned long)d[2] << 4) | (d[3] >> 4);\n  unsigned long t = ((unsigned long)(d[3] & 0x0F) << 16) | ((unsigned long)d[4] << 8) | d[5];\n  Serial.print(F(\"{ID} \"));\n  Serial.print(t * 200.0 / 1048576 - 50, 1);\n  Serial.print(F(\" C \"));\n  Serial.print(rh * 100.0 / 1048576, 1);\n  Serial.println(F(\" %\"));\n}",
+			"setup": "Wire.beginTransmission(0x38);\nWire.write(0xBE);\nWire.write(0x08);\nWire.write((uint8_t)0x00);\nWire.endTransmission();\ndelay(10);",
+			"loop": "if (millis() - {ID}_at > 2000) {\n  {ID}_at = millis();\n  {ID}_read();\n}"
+		}
+	},
+	"sim": {
+		"model": "aht20"
+	}
+}

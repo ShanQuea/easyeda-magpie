@@ -1,0 +1,153 @@
+{
+	"id": "power.usb-c-5v",
+	"version": "0.2.0",
+	"category": "power",
+	"status": "community",
+	"name": {
+		"zh": "Type-C 5V 供电",
+		"en": "USB Type-C 5 V input"
+	},
+	"summary": {
+		"zh": "插上手机充电器或电脑 USB 就有 5V 电，还能顺带把 USB 数据线接到主控上烧程序",
+		"en": "Plug in any phone charger or computer USB port for 5 V; USB data can go to the MCU for flashing"
+	},
+	"tags": [
+		"usb",
+		"type-c",
+		"5v",
+		"供电",
+		"充电口"
+	],
+	"layout": "auto",
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C165948",
+			"role": {
+				"zh": "Type-C 母座（16 脚，可贴片）",
+				"en": "USB Type-C receptacle, 16 pin"
+			},
+			"pins": {
+				"GND|A1B12|A1": "GND",
+				"VBUS|A4B9|A4": "VBUS",
+				"CC1|A5": "CC1",
+				"CC2|B5": "CC2",
+				"DP1|A6": "DP",
+				"DP2|B6": "DP",
+				"DN1|A7": "DN",
+				"DN2|B7": "DN",
+				"?EH|SHELL": "GND"
+			},
+			"noConnect": [
+				"SBU1|A8",
+				"SBU2|B8"
+			]
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25905",
+			"value": "5.1kΩ",
+			"role": {
+				"zh": "CC1 下拉：告诉充电器这是个要电的设备",
+				"en": "CC1 pull-down so the charger turns on 5 V"
+			},
+			"pins": {
+				"1": "CC1",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25905",
+			"value": "5.1kΩ",
+			"role": {
+				"zh": "CC2 下拉（插头正反都能用）",
+				"en": "CC2 pull-down for either plug orientation"
+			},
+			"pins": {
+				"1": "CC2",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C15850",
+			"value": "10uF 25V",
+			"role": {
+				"zh": "输入储能电容",
+				"en": "Input bulk capacitor"
+			},
+			"pins": {
+				"1": "VBUS",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "D1",
+			"lcsc": "C7519",
+			"role": {
+				"zh": "防静电芯片：插拔 USB 时的静电从这里放掉，不打到主控",
+				"en": "ESD protection: static from plugging the cable goes to ground here, not into the MCU"
+			},
+			"pins": {
+				"1": "DP",
+				"2": "GND",
+				"3": "DN",
+				"4": "DN",
+				"5": "VBUS",
+				"6": "DP"
+			}
+		}
+	],
+	"ports": {
+		"VBUS": {
+			"kind": "power-out",
+			"net": "VBUS",
+			"voltage": 5,
+			"current": 0.5,
+			"currentMax": 3,
+			"rail": "VBUS",
+			"label": {
+				"zh": "电脑 USB 口保证 0.5A，用 ≥1.5A 的充电头能给更多",
+				"en": "A computer port guarantees 0.5 A; a 1.5 A+ charger gives more"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"USB": {
+			"kind": "signal",
+			"protocol": "usb",
+			"direction": "bidir",
+			"nets": {
+				"DP": "DP",
+				"DN": "DN"
+			},
+			"optional": true,
+			"label": {
+				"zh": "USB 数据（烧程序、串口）",
+				"en": "USB data (flashing, serial)"
+			}
+		}
+	},
+	"place": { "edge": { "J1": "plug" } },
+	"notes": [
+		{
+			"zh": "插座放板边，开口朝外；外壳固定脚（EH）已接地",
+			"en": "Put the receptacle on a board edge facing out; the shell pins (EH) are grounded"
+		},
+		{
+			"zh": "防静电芯片（D1）紧挨着插座放，数据线先经过它再去主控",
+			"en": "Place the ESD part (D1) right next to the receptacle, with the data lines passing it before the MCU"
+		},
+		{
+			"zh": "只取电、不传数据时 USB 端口可以不接",
+			"en": "The USB port may stay unconnected when only power is needed"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	]
+}

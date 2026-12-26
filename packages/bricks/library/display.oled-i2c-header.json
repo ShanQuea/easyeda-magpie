@@ -1,0 +1,107 @@
+{
+	"id": "display.oled-i2c-header",
+	"version": "0.1.0",
+	"category": "display",
+	"status": "community",
+	"name": {
+		"zh": "0.96 寸 OLED 屏接口",
+		"en": "0.96\" OLED display header"
+	},
+	"summary": {
+		"zh": "插一块常见的 0.96 寸 OLED 小屏（4 针 I2C），显示文字和图案",
+		"en": "Socket for the common 0.96\" 4-pin I2C OLED to show text and pictures"
+	},
+	"tags": [
+		"oled",
+		"ssd1306",
+		"显示屏",
+		"屏幕",
+		"i2c"
+	],
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C2691448",
+			"role": {
+				"zh": "1×4 排针（2.54mm），屏幕模块插在这里",
+				"en": "1x4 2.54 mm header for the display module"
+			},
+			"pins": {
+				"1": "GND",
+				"2": "VCC",
+				"3": "SCL",
+				"4": "SDA"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				3.0,
+				5.5
+			],
+			"current": 0.025
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"I2C": {
+			"kind": "signal",
+			"protocol": "i2c",
+			"direction": "bidir",
+			"nets": {
+				"SDA": "SDA",
+				"SCL": "SCL"
+			},
+			"supply": "VCC",
+			"address": [
+				60
+			],
+			"pullups": true,
+			"maxInput": {
+				"above": 0.3
+			}
+		}
+	},
+	"place": { "cover": { "part": "J1", "width": 28, "height": 28, "above": 2.5 } },
+	"notes": [
+		{
+			"zh": "排针顺序是 GND、VCC、SCL、SDA，买屏时核对模块丝印，有的是 VCC 在前",
+			"en": "Pin order is GND, VCC, SCL, SDA; some modules swap VCC and GND, check before buying"
+		},
+		{
+			"zh": "MicroPython 需要先装 ssd1306 驱动（mip install ssd1306）；Arduino 要装 Adafruit SSD1306 库",
+			"en": "MicroPython needs the ssd1306 driver (mip install ssd1306); Arduino needs the Adafruit SSD1306 library"
+		},
+		{
+			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
+			"en": "LCSC codes, stock and symbol pins checked against the JLC library (verify_bricks, 2026-12-15); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import ssd1306"
+			],
+			"setup": "{ID} = ssd1306.SSD1306_I2C(128, 64, i2c)\n{ID}.fill(0)\n{ID}.text('Hello Magpie', 0, 0)\n{ID}.show()"
+		},
+		"arduino": {
+			"imports": [
+				"#include <Adafruit_GFX.h>",
+				"#include <Adafruit_SSD1306.h>"
+			],
+			"globals": "Adafruit_SSD1306 {ID}(128, 64, &Wire, -1);",
+			"setup": "{ID}.begin(SSD1306_SWITCHCAPVCC, 0x3C);\n{ID}.clearDisplay();\n{ID}.setTextColor(SSD1306_WHITE);\n{ID}.println(F(\"Hello Magpie\"));\n{ID}.display();"
+		}
+	},
+	"sim": {
+		"model": "ssd1306",
+		"params": {
+			"width": 128,
+			"height": 64
+		}
+	}
+}

@@ -1,0 +1,126 @@
+{
+	"id": "sensor.light",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "感光（天黑天亮）",
+		"en": "Light sensor"
+	},
+	"summary": {
+		"zh": "知道天黑了没有：小夜灯天黑自己亮、屏幕跟着环境调亮度",
+		"en": "Knows when it gets dark: night lights that switch on by themselves, screens that follow the room"
+	},
+	"tags": [
+		"light",
+		"ldr",
+		"photoresistor",
+		"dark",
+		"night light",
+		"光敏",
+		"光敏电阻",
+		"感光",
+		"光线",
+		"天黑",
+		"夜灯",
+		"环境光"
+	],
+	"parts": [
+		{
+			"key": "LDR1",
+			"lcsc": "C2904882",
+			"role": {
+				"zh": "光敏电阻 GT36537（亮时几千欧，全黑约 2MΩ）",
+				"en": "GT36537 photoresistor (a few kΩ in light, about 2 MΩ in the dark)"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "OUT"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25803",
+			"value": "100kΩ",
+			"role": {
+				"zh": "和光敏电阻分压，把亮暗变成电压",
+				"en": "Divider: turns brightness into a voltage"
+			},
+			"pins": {
+				"1": "OUT",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "滤掉读数的抖动",
+				"en": "Smooths the reading"
+			},
+			"pins": {
+				"1": "OUT",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				1.8,
+				5.5
+			],
+			"current": 0.001
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"OUT": {
+			"kind": "signal",
+			"protocol": "adc",
+			"direction": "out",
+			"nets": {
+				"IO": "OUT"
+			},
+			"supply": "VCC",
+			"label": {
+				"zh": "越亮电压越高，越黑越接近 0",
+				"en": "Brighter gives a higher voltage, dark is near 0"
+			}
+		}
+	},
+	"place": { "away": ["light"] },
+	"notes": [
+		{
+			"zh": "供电要和主控同一路，读数才是满量程",
+			"en": "Power it from the same rail as the MCU so it reads full scale"
+		},
+		{
+			"zh": "摆在离灯珠远的板边，不然灯一亮它就以为天亮了；程序里开灯和关灯用两个门槛",
+			"en": "Place it at the board edge away from the LEDs, or their light reads as daylight; use separate thresholds for on and off"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine"
+			],
+			"setup": "{ID} = machine.ADC(machine.Pin({PIN:OUT}))\nif hasattr(machine.ADC, 'ATTN_11DB'):\n    {ID}.atten(machine.ADC.ATTN_11DB)  # ESP32：量程放大到约 3.1V\n{ID}_dark = False",
+			"loop": "v = {ID}.read_u16()  # 越黑越小\n# 两个门槛：低于 16000 算天黑，高于 26000 才算天亮，临界时不会乱闪\nif not {ID}_dark and v < 16000:\n    {ID}_dark = True\n    print('{ID} dark')\nelif {ID}_dark and v > 26000:\n    {ID}_dark = False\n    print('{ID} bright')"
+		},
+		"arduino": {
+			"globals": "bool {ID}_dark = false;",
+			"loop": "int {ID}_now = analogRead({PIN:OUT});\nif (!{ID}_dark && {ID}_now < 250) {\n  {ID}_dark = true;\n  Serial.println(F(\"{ID} dark\"));\n} else if ({ID}_dark && {ID}_now > 400) {\n  {ID}_dark = false;\n  Serial.println(F(\"{ID} bright\"));\n}"
+		}
+	},
+	"sim": {
+		"model": "knob",
+		"params": {
+			"light": true
+		}
+	}
+}
