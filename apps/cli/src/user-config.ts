@@ -1,4 +1,4 @@
-import type { Channel, LlmConfig, ModelInfo, ProviderKind, ReasoningEffort, RoleId } from '@jlc-magpie/agent';
+import type { Channel, LlmConfig, ModelInfo, OwnPart, ProviderKind, ReasoningEffort, RoleId } from '@jlc-magpie/agent';
 import type { ProxySettings } from './proxy';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -21,9 +21,11 @@ export interface UserConfig {
 	/** lceda-pro 可执行文件 */
 	lceda?: string;
 	lang?: 'zh' | 'en';
+	community?: string;
 	/** 全局代理，不设就是跟随系统 */
 	proxy?: ProxySettings;
 	checkpoints?: 'auto' | 'off';
+	parts?: { items: OwnPart[]; notes?: string };
 }
 
 const KINDS: ProviderKind[] = ['anthropic', 'openai', 'responses'];
@@ -44,6 +46,54 @@ function optString(v: unknown, what: string): string | undefined {
 	if (typeof v !== 'string')
 		throw new Error(`${what} 必须是字符串`);
 	return v;
+}
+
+const MAX_PARTS = 500;
+const MAX_PART_TEXT = 200;
+export const MAX_PART_NOTES = 4000;
+
+function ownParts(raw: unknown): UserConfig['parts'] {
+	if (raw === undefined || raw === null)
+		return undefined;
+	if (!isObject(raw))
+		throw new Error('parts 必须是对象');
+	if (raw.items !== undefined && !Array.isArray(raw.items))
+		throw new Error('parts.items 必须是数组');
+	const text = (v: unknown, at: string) => {
+		const s = optString(v, at)?.trim();
+		return s ? s.slice(0, MAX_PART_TEXT) : undefined;
+	};
+	const seen = new Set<string>();
+	const items: OwnPart[] = [];
+	for (const [i, item] of (raw.items ?? []).entries()) {
+		const at = `parts.items[${i}]`;
+		if (!isObject(item) || typeof item.lcsc !== 'string' || !/^C\d+$/i.test(item.lcsc.trim()))
+			throw new Error(`${at}.lcsc 要是立创编号，例如 C8734`);
+		const lcsc = item.lcsc.trim().toUpperCase();
+		if (seen.has(lcsc))
+			continue;
+		seen.add(lcsc);
+		if (item.qty !== undefined && item.qty !== null && item.qty !== '' && (!Number.isInteger(Number(item.qty)) || Number(item.qty) < 0))
+			throw new Error(`${at}.qty 要是不小于 0 的整数`);
+		const mpn = text(item.mpn, `${at}.mpn`);
+		const pkg = text(item.package, `${at}.package`);
+		const description = text(item.description, `${at}.description`);
+		const note = text(item.note, `${at}.note`);
+		items.push({ lcsc, ...mpn && { mpn }, ...pkg && { package: pkg }, ...description && { description }, ...item.qty !== undefined && item.qty !== null && item.qty !== '' && { qty: Number(item.qty) }, ...note && { note } });
+	}
+	if (items.length > MAX_PARTS)
+		throw new Error(`我的料最多 ${MAX_PARTS} 条`);
+	const notes = optString(raw.notes, 'parts.notes')?.trim();
+	if (notes && notes.length > MAX_PART_NOTES)
+		throw new Error(`选型偏好最多 ${MAX_PART_NOTES} 字`);
+	return items.length || notes ? { items, ...notes && { notes } } : undefined;
+}
+
+export function ownPartsText(parts: UserConfig['parts']): string {
+	if (!parts)
+		return '';
+	const lines = parts.items.map(p => `- ${[p.lcsc, p.mpn, p.package && `(${p.package})`].filter(Boolean).join(' ')}${p.description ? ` ${p.description}` : ''}${p.qty !== undefined ? ` · 手上 ${p.qty} 个` : ''}${p.note ? ` · ${p.note}` : ''}`);
+	return [lines.length ? lines.join('\n') : '', parts.notes ? `选型偏好：\n${parts.notes}` : ''].filter(Boolean).join('\n\n');
 }
 
 function validateChannel(raw: unknown, i: number): Channel {
@@ -151,10 +201,12 @@ export function validateConfig(data: unknown): UserConfig {
 	if (data.lang !== undefined && data.lang !== null && data.lang !== '' && data.lang !== 'zh' && data.lang !== 'en')
 		throw new Error('lang 只能是 zh 或 en');
 	const lceda = optString(data.lceda, 'lceda');
+	const community = optString(data.community, 'community');
 	const proxy = globalProxy(data.proxy);
+	const parts = ownParts(data.parts);
 	if (data.checkpoints !== undefined && data.checkpoints !== null && data.checkpoints !== 'auto' && data.checkpoints !== 'off')
 		throw new Error('checkpoints 只能是 auto 或 off');
-	return { version: 1, channels, roles, ...lceda && { lceda }, ...(data.lang === 'zh' || data.lang === 'en') && { lang: data.lang }, ...proxy && { proxy }, ...(data.checkpoints === 'auto' || data.checkpoints === 'off') && { checkpoints: data.checkpoints } };
+	return { version: 1, channels, roles, ...lceda && { lceda }, ...community && { community }, ...(data.lang === 'zh' || data.lang === 'en') && { lang: data.lang }, ...proxy && { proxy }, ...(data.checkpoints === 'auto' || data.checkpoints === 'off') && { checkpoints: data.checkpoints }, ...parts && { parts } };
 }
 
 export function readUserConfig(path = configPath()): UserConfig {
