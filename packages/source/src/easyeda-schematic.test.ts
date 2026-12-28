@@ -210,6 +210,12 @@ describe('原理图分块', () => {
 		]);
 	});
 
+	it('磁盘上的工程没带原理图目录，靠页自己记的归属也读得出来', () => {
+		const pages = framed.split('\n').filter(line => line !== head('SCH', 'sch1') && !line.includes('Schematic1')).join('\n');
+		expect(pages).not.toBe(framed);
+		expect(schematicBlocks(pages)).toEqual(schematicBlocks(framed));
+	});
+
 	it('没写标题的原理图没有分块', () => {
 		expect(schematicBlocks(project)).toEqual([]);
 	});

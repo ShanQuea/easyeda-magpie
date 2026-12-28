@@ -1,11 +1,11 @@
 import type { RoutingPlan } from '@jlc-magpie/core';
 import type { Board } from '@jlc-magpie/model';
-import type { RouteCheck } from './check';
+import type { RouteCheck, Violation } from './check';
 import type { RouteOutput } from './convert';
 import type { RelieveResult } from './relieve';
 import type { RouteTask } from './task';
 import type { RoutingAngleIssue } from './tighten';
-import { checkRouting, withRouting } from './check';
+import { checkRouting, GAP_SPARE, withRouting } from './check';
 import { octilinear } from './octilinear';
 import { relieve } from './relieve';
 import { buildRouteTask } from './task';
@@ -83,11 +83,59 @@ export interface Finished {
 	kept: number;
 }
 
+const SHAVE_MAX = 0.1;
+/** 削窄的那一小段往两头各留多长 */
+const SHAVE_REACH = 0.6;
+
+export function shave(board: Board, task: RouteTask, plan: RoutingPlan, out: RouteOutput): { out: RouteOutput; check: RouteCheck } {
+	let best = { out, check: checkRouting(board, task, plan, out) };
+	const tried = new Set<string>();
+	for (;;) {
+		const spot = (v: Violation) => `${v.nets.join('|')}@${v.x.toFixed(1)},${v.y.toFixed(1)}`;
+		const v = best.check.violations.find(v => !tried.has(spot(v)) && task.clearance - v.gap <= SHAVE_MAX);
+		if (!v)
+			return best;
+		tried.add(spot(v));
+		// 先削粗的那条，不行再削另一条
+		const widest = (net: string) => Math.max(0, ...best.out.tracks.filter(t => t.net === net && foot(t, v.x, v.y).d <= t.width / 2 + task.clearance).map(t => t.width));
+		for (const net of [...v.fresh].sort((a, b) => widest(b) - widest(a))) {
+			const next = { tracks: best.out.tracks.flatMap(t => (t.net === net ? trim(t, v, task) : [t])), vias: best.out.vias };
+			const check = checkRouting(board, task, plan, next);
+			if (faults(check) < faults(best.check)) {
+				best = { out: next, check };
+				break;
+			}
+		}
+	}
+}
+
+/** 一段线在 v 旁边削窄，离得远的原样 */
+function trim(t: RouteOutput['tracks'][number], v: Violation, task: RouteTask): RouteOutput['tracks'] {
+	const cut = 2 * (task.clearance - v.gap + 2 * GAP_SPARE);
+	const { k, d } = foot(t, v.x, v.y);
+	if (d > t.width / 2 + task.clearance || t.width - cut < task.srj.minTraceWidth - 1e-9)
+		return [t];
+	const at = (s: number) => ({ x: t.x1 + (t.x2 - t.x1) * s, y: t.y1 + (t.y2 - t.y1) * s });
+	const reach = (SHAVE_REACH + t.width / 2) / (Math.hypot(t.x2 - t.x1, t.y2 - t.y1) || 1);
+	const stops = [0, k - reach < 0.2 ? 0 : k - reach, k + reach > 0.8 ? 1 : k + reach, 1];
+	return stops.slice(1).flatMap((to, n) => {
+		const [a, b] = [at(stops[n]!), at(to)];
+		return to - stops[n]! > 1e-9 ? [{ ...t, x1: a.x, y1: a.y, x2: b.x, y2: b.y, width: n === 1 ? t.width - cut : t.width }] : [];
+	});
+}
+
+function foot(t: { x1: number; y1: number; x2: number; y2: number }, x: number, y: number): { k: number; d: number } {
+	const [dx, dy] = [t.x2 - t.x1, t.y2 - t.y1];
+	const k = Math.max(0, Math.min(1, ((x - t.x1) * dx + (y - t.y1) * dy) / (dx * dx + dy * dy || 1)));
+	return { k, d: Math.hypot(t.x1 + k * dx - x, t.y1 + k * dy - y) };
+}
+
 export function finish(board: Board, task: RouteTask, plan: RoutingPlan, raw: RouteOutput): Finished {
 	const eased = relieve(board, task, plan, raw);
 	const oct = octilinear(board, task, eased);
-	const out = tighten(board, task, oct);
-	return { out: { tracks: out.tracks, vias: out.vias }, check: checkRouting(board, task, plan, out), angles: routingAngles(board, out), widened: eased.widened, narrowed: eased.narrowed, kept: oct.kept };
+	const straight = tighten(board, task, oct);
+	const { out, check } = shave(board, task, plan, { tracks: straight.tracks, vias: straight.vias });
+	return { out, check, angles: routingAngles(board, out), widened: eased.widened, narrowed: eased.narrowed, kept: oct.kept };
 }
 
 export function faults(check: RouteCheck): number {
