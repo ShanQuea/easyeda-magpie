@@ -175,9 +175,12 @@ export function parseSchematicFromProject(text: string, board?: string): JlcNetl
 }
 
 function schematicPages(docs: LogDoc[], board?: string): LogDoc[] {
+	const pages = docs.filter(d => d.head.docType === 'SCH_PAGE');
 	const schematics = docs.filter(d => d.head.docType === 'SCH');
-	const pagesOf = (sch: LogDoc) => docs
-		.filter(d => d.head.docType === 'SCH_PAGE' && meta(d)?.schematic === sch.head.uuid)
+	for (const uuid of schematics.length ? [] : new Set(pages.map(p => String(meta(p)?.schematic ?? ''))))
+		schematics.push({ head: { docType: 'SCH', uuid }, records: [] });
+	const pagesOf = (sch: LogDoc) => pages
+		.filter(d => String(meta(d)?.schematic ?? '') === String(sch.head.uuid ?? ''))
 		.sort((a, b) => (meta(a)?.zIndex ?? 0) - (meta(b)?.zIndex ?? 0));
 	const componentCount = (sch: LogDoc) => pagesOf(sch).reduce((n, p) => n + p.records.filter(r => r.type === 'COMPONENT').length, 0);
 	let sch: LogDoc | undefined;

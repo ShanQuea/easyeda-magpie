@@ -1,6 +1,8 @@
 import type { BlockPlan, FlagKind, PinRef, PlanInput, PlanPart, Point, Pose, Rect } from './block-plan';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { conflicts, nextSlot, planBlock, POWER_NET, turned } from './block-plan';
+import { conflicts, crowding, loose, nextSlot, planBlock, POWER_NET, splitCrosses, turned } from './block-plan';
 
 const GROUND = /^(?:[ADP]?GND\w*|VSS\w*)$/i;
 const railOf = (net: string): FlagKind | undefined => GROUND.test(net) ? 'Ground' : POWER_NET.test(net) ? 'Power' : undefined;
@@ -42,7 +44,15 @@ function pinPoint(p: BlockPlan, ref: PinRef): Point {
 	return [pin.x, pin.y];
 }
 
-function joined(p: BlockPlan, a: PinRef, b: PinRef): boolean {
+function linked(p: BlockPlan, a: PinRef, b: PinRef): boolean {
+	if (joined(p, a, b))
+		return true;
+	const nets = (r: PinRef) => new Set(p.labels.filter(l => joined(p, r, l.at)).map(l => l.net));
+	const fromB = nets(b);
+	return [...nets(a)].some(net => fromB.has(net));
+}
+
+function joined(p: BlockPlan, a: PinRef, b: PinRef | Point): boolean {
 	const k = (q: Point) => q.join(',');
 	const edges = new Map<string, string[]>();
 	for (const w of p.wires) {
@@ -62,7 +72,7 @@ function joined(p: BlockPlan, a: PinRef, b: PinRef): boolean {
 			}
 		}
 	}
-	return seen.has(k(pinPoint(p, b)));
+	return seen.has(k(Array.isArray(b) ? b : pinPoint(p, b)));
 }
 
 function inside(r: Rect, [x, y]: Point) {
@@ -71,6 +81,8 @@ function inside(r: Rect, [x, y]: Point) {
 
 function sound(p: BlockPlan, parts: PlanPart[]) {
 	expect(conflicts(p, parts.map(q => q.nets))).toEqual([]);
+	expect(loose(p, parts.map(q => q.nets))).toEqual([]);
+	expect(crowding(p)).toEqual([]);
 	for (const [i, a] of p.parts.entries()) {
 		for (const b of p.parts.slice(i + 1)) {
 			const apart = a.body[2] <= b.body[0] || b.body[2] <= a.body[0] || a.body[3] <= b.body[1] || b.body[3] <= a.body[1];
@@ -136,7 +148,8 @@ describe('功能块排版连线', () => {
 		];
 		const p = plan(parts);
 		sound(p, parts);
-		expect(p.labels).toEqual([]);
+		expect(p.labels.map(l => l.net)).toEqual(['+5V']);
+		expect(p.flags.every(f => f.kind !== 'Power' || f.rotation === 0)).toBe(true);
 		expect(joined(p, { part: 0, pin: '5' }, { part: 1, pin: '1' })).toBe(true);
 		expect(joined(p, { part: 0, pin: '5' }, { part: 2, pin: '2' })).toBe(true);
 		expect(joined(p, { part: 0, pin: '4' }, { part: 2, pin: '1' })).toBe(true);
@@ -164,13 +177,15 @@ describe('功能块排版连线', () => {
 		];
 		const p = plan(parts, { interfaces: ['UART_TX', 'UART_RX'] });
 		sound(p, parts);
-		expect(labelsOf(p)).toEqual(['SWCLK', 'SWDIO', 'UART_RX', 'UART_TX']);
-		expect(joined(p, { part: 0, pin: '3' }, { part: 5, pin: '1' })).toBe(true);
-		expect(joined(p, { part: 0, pin: '4' }, { part: 5, pin: '2' })).toBe(true);
-		expect(joined(p, { part: 0, pin: '3' }, { part: 6, pin: '1' })).toBe(true);
-		expect(joined(p, { part: 0, pin: '4' }, { part: 7, pin: '1' })).toBe(true);
-		expect(joined(p, { part: 0, pin: '5' }, { part: 8, pin: '2' })).toBe(true);
-		expect(joined(p, { part: 0, pin: '5' }, { part: 9, pin: '1' })).toBe(true);
+		expect([...new Set(labelsOf(p))]).toEqual(['+3V3', 'GND', 'SWCLK', 'SWDIO', 'UART_RX', 'UART_TX']);
+		expect(p.flags.every(f => f.kind !== 'Power' || f.rotation === 0)).toBe(true);
+		expect(p.warnings).toEqual([]);
+		expect(linked(p, { part: 0, pin: '3' }, { part: 5, pin: '1' })).toBe(true);
+		expect(linked(p, { part: 0, pin: '4' }, { part: 5, pin: '2' })).toBe(true);
+		expect(linked(p, { part: 0, pin: '3' }, { part: 6, pin: '1' })).toBe(true);
+		expect(linked(p, { part: 0, pin: '4' }, { part: 7, pin: '1' })).toBe(true);
+		expect(linked(p, { part: 0, pin: '5' }, { part: 8, pin: '2' })).toBe(true);
+		expect(linked(p, { part: 0, pin: '5' }, { part: 9, pin: '1' })).toBe(true);
 		for (const c of [2, 3, 4])
 			expect(joined(p, { part: 1, pin: '1' }, { part: c, pin: '1' })).toBe(true);
 		const tops = [1, 2, 3, 4].map(c => p.parts[c]!.pins.find(pin => pin.number === '1')!);
@@ -187,15 +202,15 @@ describe('功能块排版连线', () => {
 		];
 		const p = plan(parts);
 		sound(p, parts);
-		expect(labelsOf(p)).toEqual(['DN', 'DP']);
-		// 标签在 ESD 朝外的那一侧
-		for (const l of p.labels)
+		expect(labelsOf(p)).toEqual(['DN', 'DP', 'GND', 'VBUS']);
+		// 信号标签在 ESD 朝外的那一侧
+		for (const l of p.labels.filter(l => l.net !== 'GND' && l.net !== 'VBUS'))
 			expect(l.direction).toBe(0);
 		expect(joined(p, { part: 0, pin: '3' }, { part: 1, pin: '1' })).toBe(true);
 		expect(joined(p, { part: 0, pin: '4' }, { part: 1, pin: '3' })).toBe(true);
 		expect(joined(p, { part: 0, pin: '2' }, { part: 2, pin: '1' })).toBe(true);
 		expect(joined(p, { part: 0, pin: '5' }, { part: 3, pin: '1' })).toBe(true);
-		expect(flagsOf(p, 'GND')).toBe(1 + 1 + 2);
+		expect(flagsOf(p, 'GND')).toBe(1 + 2);
 	});
 
 	it('lED 串电阻：没有芯片也连成一串，电源朝上、地朝下', () => {
@@ -273,6 +288,60 @@ describe('功能块排版连线', () => {
 			const p = plan(parts, { layout: random() < 0.2 ? 'horizontal' : 'auto' });
 			expect(conflicts(p, parts.map(q => q.nets)), `第 ${round} 个块`).toEqual([]);
 		}
+	});
+
+	it('充电管理（TP4056 + 两个指示灯 + 编程电阻 + 输入输出电容）：标签和符号不压线、不压字，电源符号都正着放', () => {
+		const parts = [
+			chip({ left: ['GND', 'PROG', 'GND', 'VBUS'], right: ['VBUS', 'CHRG', 'STDBY', 'BAT+'], bottom: ['GND'] }),
+			passive('PROG', 'GND'), // 编程电阻
+			passive('VBUS', 'GND'), // 输入电容
+			passive('BAT+', 'GND'), // 输出电容
+			passive('VBUS', 'LED_CHG_A'), // 指示灯限流
+			passive('LED_CHG_A', 'CHRG'), // 充电灯
+			passive('VBUS', 'LED_STB_A'),
+			passive('LED_STB_A', 'STDBY'), // 充满灯
+		];
+		const p = plan(parts, { interfaces: ['BAT+'] });
+		sound(p, parts);
+		expect(p.flags.every(f => f.rotation === 0)).toBe(true);
+		for (const l of p.labels)
+			expect([0, 90, 180, 270]).toContain(l.direction);
+	});
+});
+
+describe('真实器件', () => {
+	it('arduino 主控：串口线走不通改挂标签时两头都挂，没有脚悬空', () => {
+		// 引脚和外形是从嘉立创里量出来的
+		const input = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures/atmega328p-uno.json'), 'utf8')) as { parts: PlanPart[]; interfaces: string[] };
+		const p = plan(input.parts, { interfaces: input.interfaces });
+		const nets = input.parts.map(q => q.nets);
+		expect(conflicts(p, nets)).toEqual([]);
+		expect(loose(p, nets)).toEqual([]);
+		expect(linked(p, { part: 2, pin: '7' }, { part: 15, pin: '2' })).toBe(true);
+		// 补挂的标签也在块框里，不戳到标题上
+		const top = p.labels.find(l => l.net.endsWith('SER_RX') && l.direction === 90)!;
+		expect(p.bounds[3]).toBeGreaterThan(top.at[1] + top.net.length * 4);
+	});
+});
+
+describe('四段线汇成一点', () => {
+	it('第四段单独画：降压芯片的电感出口上下左右各接一根', () => {
+		const lines: Array<[Point, Point]> = [[[90, -50], [90, -40]], [[90, -40], [90, -30]], [[70, -40], [90, -40]], [[130, -40], [90, -40]]];
+		expect(splitCrosses(lines)).toEqual([lines.slice(0, 3), [lines[3]]]);
+	});
+
+	it('十字在线中间、或者几段叠在一起也认得出：切开再分两次画', () => {
+		const crossed = splitCrosses([[[50, 0], [50, 40]], [[30, 20], [90, 20]]]);
+		expect(crossed.map(g => g.length)).toEqual([3, 1]);
+		expect(crossed.flat().every(line => line.some(p => String(p) === '50,20'))).toBe(true);
+		const doubled = splitCrosses([[[50, 0], [50, 40]], [[50, 10], [50, 30]], [[30, 20], [50, 20]], [[70, 20], [50, 20]]]);
+		const length = doubled.flat().reduce((n, [a, b]) => n + Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]), 0);
+		expect(length).toBe(40 + 20 + 20);
+	});
+
+	it('没有十字的一次画完，一段不少', () => {
+		const lines: Array<[Point, Point]> = [[[0, 0], [10, 0]], [[10, 0], [20, 0]], [[10, 0], [10, 10]]];
+		expect(splitCrosses(lines)).toEqual([lines]);
 	});
 });
 

@@ -6,7 +6,9 @@ import { log, timed } from './log';
 
 let cache: { at: number; value: ProjectSource | undefined } | undefined;
 
-export async function readProject(): Promise<ProjectSource | undefined> {
+export async function readProject(whole = false): Promise<ProjectSource | undefined> {
+	if (whole)
+		return read();
 	const live = await currentPcb();
 	if (live)
 		return live;

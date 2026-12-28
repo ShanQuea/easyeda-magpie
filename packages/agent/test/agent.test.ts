@@ -1,10 +1,13 @@
 import type { Board } from '@jlc-magpie/model';
 import type { AgentEvent, Block, ChatMessage, Completion, CompletionRequest, GuidanceSummary, PartCandidate, Provider, Tool, ToolContext, Transport } from '../src';
+import { createAnalysisContext, resolveConfig } from '@jlc-magpie/core';
 import { describe, expect, it, vi } from 'vitest';
+import { BoardBuilder, SnapshotBuilder } from '../../core/test/builder';
 import { createProvider, LlmError, mendInterrupted, planFix, pruneToolResults, reviewerTool, runAgent, systemPrompt, tools, WithImages, Workspace } from '../src';
 import { edgeReport } from '../src/board-edge';
 import { pathRegressions } from '../src/route-paths';
 import { boardWithPreviewLayers, stitchList } from '../src/route-tools';
+import { staleCopper } from '../src/routing-diagnostics';
 import { changeRules, missingTables, unitOf } from '../src/rules-edit';
 import { FakeHost } from './fake-host';
 
@@ -470,6 +473,76 @@ describe('分块画原理图', () => {
 		expect(host.blocks[0]!.parts[1]!.nets).toEqual({ 1: '+5V', 2: 'GND' });
 	});
 
+	it('画之前按引脚表核对：引脚名换成编号（同名脚一起接），对不上就一个都不放，并列出全部引脚', async () => {
+		const host = new FakeHost(LIBRARY);
+		const typeC = [{ number: 'A1B12', name: 'GND' }, { number: 'B1A12', name: 'GND' }, { number: 'A4B9', name: 'VBUS' }, { number: 'A5', name: 'CC1' }, { number: 'A8', name: 'SBU1' }];
+		host.partPins = async lcsc => lcsc === 'C2765186' ? typeC : [];
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		await expect(tool('draw_block').run(ctx, {
+			title: '1. Type-C',
+			parts: [{ lcsc: 'C2765186', nets: { GND: 'GND', VBUS: 'VBUS', CC9: 'CC1' } }],
+		})).rejects.toThrow('has no pin "CC9". Its pins (number(name)): A1B12(GND), B1A12(GND), A4B9(VBUS), A5(CC1), A8(SBU1)');
+		expect(host.confirmed).toEqual([]);
+		expect(host.blocks).toEqual([]);
+		const result = await tool('draw_block').run(ctx, {
+			title: '1. Type-C',
+			parts: [{ lcsc: 'C2765186', nets: { GND: 'GND', A4B9: 'VBUS', cc1: 'CC1' }, noConnect: ['SBU1'] }],
+		}) as any;
+		expect(result.applied).toBe(true);
+		expect(host.blocks[0]!.parts[0]).toMatchObject({ nets: { A1B12: 'GND', B1A12: 'GND', A4B9: 'VBUS', A5: 'CC1' }, noConnect: ['A8'] });
+		expect(result.pinNamesMapped).toEqual(['parts[0] C2765186: GND → A1B12, B1A12', 'parts[0] C2765186: cc1 → A5']);
+	});
+
+	it('按编号只写了一只同名脚，其余同名脚跟着接上；NC 不算', async () => {
+		const host = new FakeHost(LIBRARY);
+		const typeC = [
+			{ number: 'A1B12', name: 'GND' },
+			{ number: 'B1A12', name: 'GND' },
+			{ number: 'A4B9', name: 'VBUS' },
+			{ number: 'B4A9', name: 'VBUS' },
+			{ number: '13', name: 'EH' },
+			{ number: '14', name: 'EH' },
+			{ number: 'X1', name: 'NC' },
+			{ number: 'X2', name: 'NC' },
+		];
+		host.partPins = async lcsc => lcsc === 'C2765186' ? typeC : [];
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		const result = await tool('draw_block').run(ctx, {
+			title: '1. Type-C',
+			parts: [{ lcsc: 'C2765186', nets: { A1B12: 'GND', A4B9: 'VBUS', 13: 'GND', X1: 'GND' }, noConnect: ['14'] }],
+		}) as any;
+		expect(result.applied).toBe(true);
+		expect(host.blocks[0]!.parts[0]!.nets).toEqual({ A1B12: 'GND', B1A12: 'GND', A4B9: 'VBUS', B4A9: 'VBUS', 13: 'GND', X1: 'GND' });
+	});
+
+	it('芯片大半的脚还空着就不让一只只脚接；add_part 不放芯片', async () => {
+		const host = new FakeHost(LIBRARY);
+		host.partPins = async () => [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ number: String(n), name: `P${n}` }));
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		await tool('review_design').run(ctx, {});
+		const chip = ctx.workspace.snapshot!.components.find(c => c.pins.length > 3)!;
+		chip.pins.forEach((p, i) => {
+			if (i > 0)
+				delete p.net;
+		});
+		const connected = await tool('connect_pin').run(ctx, { ref: chip.ref, pin: chip.pins[1]!.number, net: 'X' }) as any;
+		expect(connected).toMatchObject({ applied: false });
+		expect(connected.next).toContain('draw_block');
+		const placed = await tool('add_part').run(ctx, { lcsc: 'C1591', near: chip.ref, nets: { 1: 'GND' } }) as any;
+		expect(placed).toMatchObject({ applied: false });
+		expect(placed.reason).toContain('8 pins');
+	});
+
+	it('画好的主控空着大半的脚很正常，补接一只脚不拦', async () => {
+		const host = new FakeHost(LIBRARY);
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		await tool('review_design').run(ctx, {});
+		const chip = ctx.workspace.snapshot!.components.find(c => c.pins.length > 3)!;
+		const pin = chip.pins[0]!;
+		chip.pins = Array.from({ length: 32 }, (_, i) => (i ? { ...pin, number: `x${i}`, name: `P${i}`, net: i < 6 ? `N${i}` : undefined } : { ...pin, net: undefined }));
+		expect(await tool('connect_pin').run(ctx, { ref: chip.ref, pin: pin.number, net: 'LDR_OUT' })).toMatchObject({ applied: true });
+	});
+
 	it('rejects local wires whose exact pins are not assigned to the same net', async () => {
 		const host = new FakeHost(LIBRARY);
 		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
@@ -760,7 +833,8 @@ describe('布局工具', () => {
 		const xs = board.components.flatMap(part => part.pads.filter(pad => pad.net === '+3V3').map(pad => pad.x));
 		host.route = async () => ({ out: { tracks: [{ net: '+3V3', layer: 'top', x1: Math.min(...xs), y1: 0, x2: Math.max(...xs), y2: 0, width: 0.254 }], vias: [] } });
 		expect(await tool('preview_layout').run(ctx, { parts: [], nets: ['+3V3'] })).toMatchObject({
-			localComparison: { narrowerNets: ['+3V3'], before: { minTrackWidthMm: 0.35 }, draft: { minTrackWidthMm: 0.254 } },
+			atOverlappingPads: { count: 1, spots: [expect.stringContaining(' at (')] },
+			localComparison: { narrowerNets: ['+3V3'], before: { minTrackWidthMm: 0.35 }, draft: { minTrackWidthMm: 0.127 } },
 			previewFindings: expect.arrayContaining([expect.stringContaining('narrower')]),
 		});
 		expect(ctx.workspace.routed).toBeUndefined();
@@ -966,6 +1040,13 @@ describe('系统提示词', () => {
 		}
 	});
 
+	it('cLI 里设计取舍用 ask_user 选项问，一次可问几个', () => {
+		const prompt = systemPrompt('zh', { surface: 'cli' });
+		expect(prompt).toContain('ask with ask_user');
+		expect(prompt).not.toContain('ask in chat by default');
+		expect(prompt).toContain('does not replace a write tool\'s required confirmation');
+	});
+
 	it('records assembly and test-access answers from chat without a dialog', async () => {
 		const host = new FakeHost(LIBRARY);
 		host.ask = vi.fn(async () => undefined);
@@ -1059,6 +1140,25 @@ describe('删件、禁止区、删铜', () => {
 		const r = await tool('delete_copper').run(ctx, { nets: ['GND'], tracks: false }) as any;
 		expect(r.deleted).toEqual({ tracks: 1, vias: 2 });
 		expect(filter).toEqual({ nets: ['GND'], tracks: false, vias: true });
+	});
+
+	it('禁止区能撤：只动碰到框的，走线过孔不删；里面有件就不让禁放元件', async () => {
+		const host = new FakeHost(LIBRARY);
+		host.readProject = async () => ({ text: pcbLog({}, true) });
+		let filter: any;
+		host.deleteCopper = async (f) => {
+			filter = f;
+			return { tracks: 0, vias: 0, keepouts: 1 };
+		};
+		host.addKeepout = async () => ({ rebuilt: true });
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		await tool('review_design').run(ctx, {});
+		await expect(tool('add_keepout').run(ctx, { box: [0, 0, 50, 30], forbid: ['parts', 'pour'] })).rejects.toThrow('already sits');
+		ctx.workspace.strategy = { keepouts: [{ box: [0, 0, 5, 5] }, { box: [20, 20, 25, 25] }] };
+		await expect(tool('delete_copper').run(ctx, { keepouts: true, nets: ['GND'] })).rejects.toThrow('box only');
+		expect(await tool('delete_copper').run(ctx, { keepouts: true, box: [1, 1, 3, 3] })).toMatchObject({ applied: true, deleted: { keepouts: 1 } });
+		expect(filter).toMatchObject({ tracks: false, vias: false, keepouts: true });
+		expect(ctx.workspace.strategy.keepouts).toEqual([{ box: [20, 20, 25, 25] }]);
 	});
 });
 
@@ -1397,7 +1497,7 @@ describe('runAgent', () => {
 		await expect(run).resolves.toBe('done');
 	});
 
-	it('runs at most two independent component-document reads together', async () => {
+	it('runs at most four independent component-document reads together', async () => {
 		const release = new Map<string, () => void>();
 		const started: string[] = [];
 		const guidance: Tool = {
@@ -1412,7 +1512,7 @@ describe('runAgent', () => {
 			},
 		};
 		const provider = scripted([
-			['U1', 'U2', 'U3'].map(ref => ({ type: 'tool_use' as const, id: ref, name: guidance.name, input: { ref } })),
+			['U1', 'U2', 'U3', 'U4', 'U5'].map(ref => ({ type: 'tool_use' as const, id: ref, name: guidance.name, input: { ref } })),
 			[{ type: 'text', text: 'done' }],
 		]);
 		const history: ChatMessage[] = [{ role: 'user', content: [{ type: 'text', text: 'read datasheets' }] }];
@@ -1426,17 +1526,20 @@ describe('runAgent', () => {
 			onEvent: event => events.push(event),
 		});
 
-		await vi.waitFor(() => expect(started).toEqual(['U1', 'U2']));
-		expect(events).toContainEqual(expect.objectContaining({ type: 'tool_queued', id: 'U3', reason: 'guidance_capacity' }));
+		await vi.waitFor(() => expect(started).toEqual(['U1', 'U2', 'U3', 'U4']));
+		expect(events).toContainEqual(expect.objectContaining({ type: 'tool_queued', id: 'U5', reason: 'scheduler_capacity' }));
 		release.get('U2')!();
 		release.get('U1')!();
-		await vi.waitFor(() => expect(started).toEqual(['U1', 'U2', 'U3']));
-		release.get('U3')!();
+		await vi.waitFor(() => expect(started).toEqual(['U1', 'U2', 'U3', 'U4', 'U5']));
+		for (const ref of ['U3', 'U4', 'U5'])
+			release.get(ref)!();
 		await expect(run).resolves.toBe('done');
 		expect(history.at(-2)?.content).toMatchObject([
 			{ id: 'U1', content: '{"ref":"U1"}' },
 			{ id: 'U2', content: '{"ref":"U2"}' },
 			{ id: 'U3', content: '{"ref":"U3"}' },
+			{ id: 'U4', content: '{"ref":"U4"}' },
+			{ id: 'U5', content: '{"ref":"U5"}' },
 		]);
 	});
 
@@ -1749,8 +1852,69 @@ describe('runAgent', () => {
 		expect(childTranscript[1]!.text).toContain('Recommended antenna layout');
 		expect(childTranscript[4]!.text).toContain(rawPdfText);
 		expect(childTranscript[5]!.text).toContain(evidence);
-		expect(extractRequests).toEqual([{ indexOnly: true }, { pages: [17, 42], figurePages: [17] }]);
+		expect(extractRequests).toEqual([{ indexOnly: true, fullText: true }, { pages: [17, 42], figurePages: [17] }]);
 		expect(context.analyzeDatasheet).toBeUndefined();
+	});
+
+	it('手册分成几批时并行分析，结论按批次顺序合并；模型拒过图之后不再发图', async () => {
+		const host = new FakeHost(LIBRARY);
+		const pages = [3, 7, 11].map(page => ({ page, text: `page ${page} layout rule ${'x'.repeat(20_000)}` }));
+		const doc = {
+			requestedUrl: 'https://manufacturer.example/big.pdf',
+			finalUrl: 'https://manufacturer.example/big.pdf',
+			pageCount: 12,
+			pagesAnalyzed: 12,
+			pageIndex: pages.map(p => ({ page: p.page, score: 5, figureScore: 5, snippet: `layout ${p.page}` })),
+			contentHash: 'sha256-big',
+			cached: false,
+			textTruncated: false,
+			pages,
+			figures: pages.map(p => ({ page: p.page, data: 'AAAA', width: 10, height: 10 })),
+		};
+		host.extractDatasheet = async (_url, _refresh, options) => options?.indexOnly ? { ...doc, pages: [], figures: [] } : doc;
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const analystImages: boolean[] = [];
+		let main = 0;
+		const provider: Provider = {
+			async listModels() {
+				return [];
+			},
+			async complete(req): Promise<Completion> {
+				if (req.system.startsWith('main agent')) {
+					main++;
+					const content: Block[] = main <= 2
+						? [{ type: 'tool_use', id: `g${main}`, name: 'get_component_guidance', input: { ref: 'U1', question: 'layout?', ...main === 2 && { refresh: true } } }]
+						: [{ type: 'text', text: 'Done' }];
+					return { content, stop: main <= 2 ? 'tool_use' : 'end' };
+				}
+				const images = req.messages.some(m => m.content.some(b => b.type === 'image'));
+				analystImages.push(images);
+				inFlight++;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				await new Promise(r => setTimeout(r, 30));
+				inFlight--;
+				if (images)
+					throw new LlmError('image input not supported', 400);
+				const text = req.messages.flatMap(m => m.content).find(b => b.type === 'text' && b.text.includes('layout rule'));
+				const page = Number(/page (\d+) layout rule/.exec(text?.type === 'text' ? text.text : '')?.[1]);
+				return { content: [{ type: 'text', text: JSON.stringify({ partNumber: 'X', claims: [{ topic: 'layout', requirement: `rule ${page}`, page, basis: 'text', quote: `page ${page} layout rule`, confidence: 'high' }], unknowns: [] }) }], stop: 'end' };
+			},
+		};
+		const results: unknown[] = [];
+		await runAgent({
+			provider,
+			context: { workspace: new Workspace(host), locale: 'en' },
+			system: 'main agent',
+			history: [{ role: 'user', content: [{ type: 'text', text: 'read U1' }] }],
+			retryWait: [],
+			onEvent: event => event.type === 'tool_result' && results.push(event.result),
+		});
+		expect(maxInFlight).toBeGreaterThan(1);
+		expect((results[0] as any).claims.map((c: any) => c.page)).toEqual([3, 7, 11]);
+		const second = analystImages.slice(6);
+		expect(second).toHaveLength(3);
+		expect(second.every(images => !images)).toBe(true);
 	});
 
 	it('按料号和资料指纹复用缓存，并将问题限定的摘要分开缓存', async () => {
@@ -1802,7 +1966,7 @@ describe('runAgent', () => {
 		host.extractDatasheet = vi.fn(async (_url, _refresh, options) => options?.indexOnly
 			? indexed
 			: { ...indexed, pages: [{ page: 2, text: 'Power supply requirements' }] });
-		host.readGuidanceMemory = vi.fn(async key => key === `guidance-v1|${partNumber}|${documentUrl}|${contentHash}` ? summary : undefined);
+		host.readGuidanceMemory = vi.fn(async key => key === `guidance-v2|${partNumber}|${documentUrl}|${contentHash}` ? summary : undefined);
 		host.writeGuidanceMemory = vi.fn(async () => {});
 		const analyzeDatasheet = vi.fn<NonNullable<ToolContext['analyzeDatasheet']>>(async () => summary);
 		const ctx: ToolContext = {
@@ -1814,12 +1978,12 @@ describe('runAgent', () => {
 		const result = await tool('get_component_guidance').run(ctx, { lcsc: 'C123' }) as Record<string, unknown>;
 
 		expect(result).toMatchObject({ partNumber, applicability: { status: 'exact' }, cache: 'validated local guidance memory hit' });
-		expect(host.readGuidanceMemory).toHaveBeenCalledWith(`guidance-v1|${partNumber}|${documentUrl}|${contentHash}`);
+		expect(host.readGuidanceMemory).toHaveBeenCalledWith(`guidance-v2|${partNumber}|${documentUrl}|${contentHash}`);
 		expect(host.extractDatasheet).toHaveBeenCalledTimes(2);
 		expect(analyzeDatasheet).not.toHaveBeenCalled();
 
 		const question = 'Does every ground pad require its own via?';
-		const queryKey = `guidance-v1|${partNumber}|${documentUrl}|${contentHash}|q:${encodeURIComponent(question.toLowerCase())}`;
+		const queryKey = `guidance-v2|${partNumber}|${documentUrl}|${contentHash}|q:${encodeURIComponent(question.toLowerCase())}`;
 		const scopedResult = await tool('get_component_guidance').run(ctx, { lcsc: 'C123', question }) as Record<string, unknown>;
 		expect(host.readGuidanceMemory).toHaveBeenCalledWith(queryKey);
 		expect(analyzeDatasheet).toHaveBeenCalledTimes(1);
@@ -1886,6 +2050,31 @@ describe('runAgent', () => {
 			expect(provider.requests[3]?.system).toContain('preview moving a movable obstacle');
 	});
 
+	it.each([
+		['查过又换了零件，收工前要重新查', ['run_drc', 'replace_part'], 4],
+		['换完又查过，不多话', ['replace_part', 'run_drc'], 3],
+		['这一轮根本没查过，不多管', ['replace_part'], 2],
+	])('%s', async (_, names, requests) => {
+		const provider = scripted([
+			...names.map((name, i) => [{ type: 'tool_use' as const, id: `c${i}`, name, input: { i } }]),
+			[{ type: 'text', text: '检查通过了' }],
+			[{ type: 'text', text: '重新查过了' }],
+		]);
+		await runAgent({
+			provider,
+			context: { workspace: new Workspace(new FakeHost(LIBRARY)), locale: 'zh' },
+			system: 'test',
+			history: [{ role: 'user', content: [{ type: 'text', text: '换芯片' }] }],
+			continuePcbRepair: true,
+			tools: [
+				{ ...tool('replace_part'), write: true, run: async () => ({ applied: true }) },
+				{ ...tool('run_drc'), run: async () => ({ passed: true }) },
+			],
+		});
+		expect(provider.requests).toHaveLength(requests);
+		expect(provider.requests.some(r => r.system.includes('replace_part changed the design after it'))).toBe(requests === 4);
+	});
+
 	it('不设步数上限；同一个调用原样失败几次就算打转、停下', async () => {
 		const ok: Tool = { name: 'ok', description: '', input: { type: 'object', properties: {} }, run: async () => 'fine' };
 		const bad: Tool = { name: 'bad', description: '', input: { type: 'object', properties: {} }, run: async () => {
@@ -1930,6 +2119,32 @@ describe('地的缝合孔', () => {
 		expect(Array.isArray(selected) && selected.map(pad => pad.x)).toEqual([2, 6]);
 		expect(() => stitchList(board, ['U2.1'])).toThrow('U2.1');
 		expect(() => stitchList(board, ['J1'])).toThrow('through-hole');
+	});
+
+	it('stitch：打不下孔的地焊盘就近拉线接到主地铜，写完复查，不用一处处点名', async () => {
+		const source = new SnapshotBuilder().part('connector', 'J1', ['GND']).part('connector', 'U8', ['GND']).part('connector', 'J2', ['SIG']).build();
+		const built = new BoardBuilder(source).outline(0, 0, 20, 10).place('J1', 3, 5, { 1: [0, 0] }).place('U8', 10, 5, { 1: [0, 0] }).place('J2', 18, 9, { 1: [0, 0] }).track('SIG', 'top', 8.5, 9.5, 8.5, 3, 0.25).build();
+		const board = built.board!;
+		board.layerIds = { top: 1, bottom: 2 };
+		board.rules = { clearance: 0.15, edge: 0.2, hole: 0.2, holeToHole: 0.3, track: { min: 0.127, default: 0.25 }, via: { diameter: 0.6, drill: 0.3 } };
+		board.pours.push({ net: 'GND', layer: 'top', bbox: [0, 0, 7, 10], fills: [[[[0, 0], [7, 0], [7, 10], [0, 10]]]] });
+		const host = new FakeHost(LIBRARY);
+		host.drawRouting = async (draft) => {
+			host.drafts.push(draft);
+			const mm = (v: number) => v * 0.0254;
+			board.tracks.push(...draft.tracks.map(t => ({ net: t.net, layer: t.layer === 1 ? 'top' : 'bottom', x1: mm(t.x1), y1: mm(t.y1), x2: mm(t.x2), y2: mm(t.y2), width: mm(t.width) })) as Board['tracks']);
+			return { tracks: draft.tracks.length, vias: draft.vias.length, pours: 1 };
+		};
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		ctx.workspace.analysis = async () => createAnalysisContext(built, resolveConfig());
+		expect(await tool('check_ground').run(ctx, {})).toMatchObject({ nets: [{ cutOff: ['U8.1'] }] });
+		expect(host.drafts).toHaveLength(0);
+		expect(await tool('check_ground').run(ctx, { stitch: true })).toMatchObject({ nets: [{ cutOff: [] }], localTies: 1 });
+		expect(host.drafts).toHaveLength(1);
+		expect(host.drafts[0]!.tracks.every(t => t.net === 'GND')).toBe(true);
+		expect([...ctx.workspace.strandedPads]).toEqual(['U8.1']);
+		ctx.workspace.forgetBoard();
+		expect(ctx.workspace.strandedPads.size).toBe(0);
 	});
 
 	it('即使已有地铜，默认布线及重试都不预打地孔，未铺铜的地也先跳过', async () => {
@@ -2032,6 +2247,24 @@ describe('问用户、改设计规则', () => {
 		expect(asked).toEqual([{ question: '间距怎么办？', options: two }]);
 		host.ask = async () => undefined;
 		expect(await tool('ask_user').run(ctx, { question: 'x', options: two })).toMatchObject({ answered: false });
+	});
+
+	it('ask_user 一次问几个问题，依次弹出；中途不答就停下并说清哪些没答', async () => {
+		const host = new FakeHost([]);
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		const opts = [{ label: 'A (推荐)' }, { label: 'B' }];
+		const asked: string[] = [];
+		host.ask = async (question, options) => {
+			asked.push(question);
+			return options[0]!.label;
+		};
+		const questions = [{ question: '电池怎么接？', options: opts }, { question: '灯什么颜色？', options: opts }, { question: '要保护吗？', options: opts }];
+		expect(await tool('ask_user').run(ctx, { questions })).toEqual({ answers: questions.map(q => ({ question: q.question, answer: 'A (推荐)' })) });
+		expect(asked).toEqual(['(1/3) 电池怎么接？', '(2/3) 灯什么颜色？', '(3/3) 要保护吗？']);
+		host.ask = async question => question.startsWith('(2/3)') ? undefined : 'B';
+		expect(await tool('ask_user').run(ctx, { questions })).toMatchObject({ answers: [{ question: '电池怎么接？', answer: 'B' }], unanswered: ['灯什么颜色？', '要保护吗？'] });
+		await expect(tool('ask_user').run(ctx, { questions: [...questions, ...questions] })).rejects.toThrow('at most 4');
+		await expect(tool('ask_user').run(ctx, { questions: [{ question: 'x', options: [opts[0]] }] })).rejects.toThrow('2 to 4');
 	});
 
 	it('改间距表里铜与铜的格子和线宽，unit 写着 mm 也按 mil 写；板框那行不动；认不出格式就一处不改', () => {
@@ -2308,6 +2541,14 @@ describe('providers', () => {
 		const chat = capture({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
 		await createProvider({ provider: 'openai', apiKey: 'k', model: 'm', reasoning: 'low' }, chat.transport).complete({ system: 's', messages: history, tools: [] });
 		expect(chat.sent[0]!.body.reasoning_effort).toBe('low');
+		expect(chat.sent[0]!.body.thinking).toBeUndefined();
+		const quick = capture({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+		for (const baseUrl of ['https://api.deepseek.com/v1', 'https://relay.example/v1'])
+			await createProvider({ provider: 'openai', baseUrl, apiKey: 'k', model: 'm', reasoning: 'low' }, quick.transport).complete({ system: 's', messages: history, tools: [], think: false });
+		expect(quick.sent[0]!.body.thinking).toEqual({ type: 'disabled' });
+		expect(quick.sent[0]!.body.reasoning_effort).toBeUndefined();
+		expect(quick.sent[1]!.body.thinking).toBeUndefined();
+		expect(quick.sent[1]!.body.reasoning_effort).toBe('low');
 	});
 
 	it('accepts a full Responses URL and uses the same API prefix for model listing', async () => {
@@ -2533,7 +2774,47 @@ describe('灵活性增强与原语能力', () => {
 		expect(detour).toMatchObject({ applied: true, removedSegments: 1, newSegments: 4 });
 		expect(detour.disconnects).toBeUndefined();
 		expect(host.drafts[0]!.tracks).toHaveLength(4);
-		expect(host.deletedTracks).toEqual(['t1']);
+		expect(host.deletedTracks[0]).toBe('t1');
+		expect(detour.written.mismatch.some((m: string) => m.startsWith('still there: t1'))).toBe(true);
+		expect(detour.written.mismatch.filter((m: string) => m.startsWith('not drawn'))).not.toHaveLength(0);
+		expect(detour.next).toContain('mismatch');
+	});
+
+	it('改完线回读：嘉立创把删掉的线带回来、把新画的丢了，自动再删、补画；先删旧的再画新的', async () => {
+		const host = new FakeHost(LIBRARY);
+		host.readProject = async () => ({ text: pcbLog({}, true) });
+		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
+		await tool('review_design').run(ctx, {});
+		const report = await ctx.workspace.refresh();
+		let board = ctx.workspace.snapshot!.board!;
+		const set = (tracks: typeof board.tracks) => {
+			board = { ...board, tracks };
+			ctx.workspace.snapshot!.board = board;
+		};
+		const nameOf = (id: number) => Object.entries(board.layerIds!).find(([, v]) => v === id)![0] as 'top';
+		const steps: string[] = [];
+		let next = 0;
+		ctx.workspace.refresh = async () => report;
+		host.deleteTracks = async (items) => {
+			steps.push('delete');
+			const old = board.tracks.filter(t => items.some(i => i.id === t.id));
+			set(board.tracks.filter(t => !old.includes(t)));
+			// 第一次删完又冒出来，换了编号
+			if (steps.length === 1)
+				set([...board.tracks, ...old.map(t => ({ ...t, id: 'reborn' }))]);
+			return { deleted: items.map(i => i.id), skipped: [] };
+		};
+		host.drawRouting = async (draft) => {
+			steps.push('draw');
+			const drawn = draft.tracks.map(t => ({ id: `n${next++}`, net: t.net, layer: nameOf(t.layer), x1: t.x1 * 0.0254, y1: t.y1 * 0.0254, x2: t.x2 * 0.0254, y2: t.y2 * 0.0254, width: t.width * 0.0254 }));
+			set([...board.tracks, ...steps.filter(s => s === 'draw').length === 1 ? drawn.filter((_, i) => i !== 1) : drawn]);
+			return { tracks: draft.tracks.length, vias: draft.vias.length };
+		};
+		const edit = await tool('edit_tracks').run(ctx, { allowClearanceWarning: true, ops: [{ ids: ['t1'], path: [[25.4, 16.5], [29.97, 16.5], [29.97, 15.24]] }] }) as any;
+		expect(steps).toEqual(['delete', 'draw', 'delete', 'draw']);
+		expect(edit.written.mismatch).toBeUndefined();
+		expect(edit.written.corrected).toHaveLength(2);
+		expect(board.tracks.filter(t => t.net === '+3V3').map(t => t.id).sort()).toEqual(['n0', 'n2', 'n3', 'n4']);
 	});
 
 	it('看图员替看不了图的主设计师看布局图，审查员拿到图和审查结果独立挑错', async () => {
@@ -2629,6 +2910,13 @@ describe('灵活性增强与原语能力', () => {
 		expect(partial.applied).toBe(true);
 		expect(host.drafts).toHaveLength(1);
 		expect(host.drafts[0]!.tracks.every(t => t.net === '+3V3')).toBe(true);
+	});
+
+	it('重布时没布通的线，旧铜会撞上新线的就一起拆，不会新旧叠在一起；不碍事的留着', () => {
+		const track = (net: string, y: number, layer = 'top') => ({ id: net, net, layer, x1: 0, y1: y, x2: 10, y2: y, width: 0.3 }) as Board['tracks'][number];
+		const board = { outline: [0, 0, 20, 20], copperLayers: ['top', 'bottom'], components: [], pours: [], vias: [{ id: 'v', net: 'SDA', x: 5, y: 9, diameter: 0.6, drill: 0.3 }], tracks: [track('VBUS', 5), track('KEY', 5, 'bottom'), track('LED', 12)] } as unknown as Board;
+		const fresh = { tracks: [track('5V', 5.2), { ...track('3V3', 0), x1: 5, y1: 8, x2: 5, y2: 10 }], vias: [] };
+		expect(staleCopper(board, ['VBUS', 'KEY', 'LED', 'SDA'], fresh, 0.15).sort()).toEqual(['SDA', 'VBUS']);
 	});
 
 	it('set_assumptions 支持注入稳压器基准、引脚角色、额外地网与带理由误报抑制', async () => {

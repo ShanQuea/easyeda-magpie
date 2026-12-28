@@ -1,12 +1,15 @@
+import type { KeptPins } from '@jlc-magpie/bricks';
 import type { Catalog } from '@jlc-magpie/catalog';
 import type { AnalysisContext, ComponentFactConfig, LayoutPlan, MagpieConfig, PlanOverride } from '@jlc-magpie/core';
 import type { Locale, ReviewReport, Snapshot } from '@jlc-magpie/model';
 import type { RouteOutput, RouteStrategy } from '@jlc-magpie/router/post';
 import type { SchematicBlock } from '@jlc-magpie/source';
+import type { BrickLayout } from './brick-layout';
 import type { GuidanceSummary } from './documents';
 import type { DesignHost } from './host';
 import type { PathCheck } from './route-paths';
 import type { Plan } from './session-tools';
+import type { OwnPart } from './stock';
 import { enrichSnapshot } from '@jlc-magpie/catalog';
 import { createAnalysisContext, resolveConfig, review } from '@jlc-magpie/core';
 import { parseBoardFromProject, parseBoardSource, parseJlcNetlist, schematicBlocks } from '@jlc-magpie/source';
@@ -28,8 +31,9 @@ export class Workspace {
 	routing: PlanOverride[] = [];
 	strategy: RouteStrategy = {};
 	routed?: { out: RouteOutput; remove: string[]; nets: string[]; boardKey: string; pathChecks?: PathCheck[] };
-	partialRouted?: { out: RouteOutput; remove: string[]; nets: string[]; cleanNets: string[]; blockedNets: string[]; boardKey: string; pathChecks?: PathCheck[] };
+	partialRouted?: { out: RouteOutput; remove: string[]; /** 这次重布过的全部网络，没布通的也算 */ rerouted: string[]; nets: string[]; cleanNets: string[]; blockedNets: string[]; boardKey: string; pathChecks?: PathCheck[] };
 	failedRouting = new Map<string, string>();
+	strandedPads = new Set<string>();
 	routingRegressions?: { stateKey: string; counts: Map<string, number> };
 	layout?: LayoutPlan;
 	pendingPartReplacements = new Map<string, { from?: string; to: string; error: string }>();
@@ -38,7 +42,13 @@ export class Workspace {
 	assembly?: 'single' | 'double';
 	testAccessPreference?: string;
 	schematicBlocks: SchematicBlock[] = [];
+	ownParts: OwnPart[] = [];
 	reported?: Set<string>;
+
+	batchApproved = false;
+	prints: string[] = [];
+	brickPins: KeptPins = {};
+	made?: { spec: unknown; layout: Omit<BrickLayout, 'requests' | 'unplaced'> };
 
 	constructor(readonly host: DesignHost, public config: MagpieConfig = {}, public catalog?: Catalog) {}
 
@@ -53,6 +63,7 @@ export class Workspace {
 		this.routed = undefined;
 		this.partialRouted = undefined;
 		this.failedRouting.clear();
+		this.strandedPads.clear();
 		this.routingRegressions = undefined;
 		this.layout = undefined;
 		this.pendingPartReplacements.clear();
@@ -189,7 +200,8 @@ export class Workspace {
 		try {
 			const project = await this.host.readProject();
 			const board = !project ? undefined : 'pcb' in project ? parseBoardSource(project.pcb, project.footprints, project.live) : parseBoardFromProject(project.text, project.board);
-			this.schematicBlocks = project && 'text' in project ? schematicBlocks(project.text, project.board) : [];
+			if (project && 'text' in project)
+				this.schematicBlocks = schematicBlocks(project.text, project.board);
 			this.boardStatus = board ? 'ok' : 'project has no PCB';
 			return board;
 		}
@@ -197,6 +209,16 @@ export class Workspace {
 			this.boardStatus = `failed: ${error instanceof Error ? error.message : String(error)}`;
 			return undefined;
 		}
+	}
+
+	async sheetBlocks(fresh = false): Promise<SchematicBlock[]> {
+		await this.current();
+		if ((fresh || !this.schematicBlocks.length) && this.host.readProject && this.host.supports?.('readProject') !== false) {
+			const project = await this.host.readProject(true).catch(() => undefined);
+			if (project && 'text' in project)
+				this.schematicBlocks = schematicBlocks(project.text, project.board);
+		}
+		return this.schematicBlocks;
 	}
 
 	async analysis(): Promise<AnalysisContext> {
@@ -231,6 +253,11 @@ export class Workspace {
 		this.report = review(this.snapshot, { config: this.effectiveConfig() });
 		this.analysisFor = undefined;
 		return this.report;
+	}
+
+	forget(): void {
+		this.snapshot = undefined;
+		this.report = undefined;
 	}
 
 	async current(): Promise<{ snapshot: Snapshot; report: ReviewReport }> {

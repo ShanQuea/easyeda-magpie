@@ -1,6 +1,7 @@
 import type { BlockDraft } from './host';
 import type { Tool } from './tools';
 import { isDeprecatedLifecycle, lifecycleWarning, partLifecycle } from './selection';
+import { stockGate } from './stock';
 import { draw, requireMethod } from './tools';
 
 export const blockTools: Tool[] = [
@@ -39,13 +40,12 @@ export const blockTools: Tool[] = [
 		description: 'The function blocks drawn on the current schematic: each frame or section title (e.g. 电源, 主控, USB串口) with the parts under it. Follow the same naming and granularity when you draw new blocks. Titles can also be notes; judge from the text.',
 		input: { type: 'object', properties: {} },
 		async run({ workspace }) {
-			await workspace.analysis();
-			return { blocks: workspace.schematicBlocks.map(b => ({ title: b.title, page: b.page, parts: b.refs })) };
+			return { blocks: (await workspace.sheetBlocks()).map(b => ({ title: b.title, page: b.page, parts: b.refs })) };
 		},
 	},
 	{
 		name: 'draw_block',
-		description: 'Draw one function block on the schematic like a professional sheet (the user is asked to confirm): a frame titled in its top-left corner (number it, e.g. "3. 5V稳压电源"), chips and connectors left to right in the order listed, and every two-pin part placed right beside the pin it connects to (decoupling caps from the supply pin down to a ground symbol, pull-ups up to the rail, FB dividers at the FB pin, series parts in line; several decoupling caps on a dense supply side become one tidy row on a shared rail). Pins of the same net inside the block are wired automatically with short orthogonal wires, so connections are not needed for ordinary local links. Power rails (VCC, 3V3, 5V, VBUS, ...) and grounds get power/ground symbols. Net labels are drawn only for interface nets: nets listed in interfaces, nets already present elsewhere on the schematic, nets with a single pin in the block, and connector signals that continue to a chip; each gets one label at its outermost pin. List in interfaces every signal net this block shares with blocks you will draw later (UART_TX, I2C_SDA, USB_DP, EN, ...), otherwise it is wired inside but carries no visible label. Every pin number must come from get_part_pins. Pins omitted from nets stay unconnected unless explicitly listed in noConnect. Blocks are placed next to existing block frames, row by row, and connect across blocks and pages through identical net names. Returns the new designators in the order of parts.',
+		description: 'Draw one function block on the schematic like a professional sheet (the user is asked to confirm): a frame titled in its top-left corner (number it, e.g. "3. 5V稳压电源"), chips and connectors left to right in the order listed, and every two-pin part placed right beside the pin it connects to (decoupling caps from the supply pin down to a ground symbol, pull-ups up to the rail, FB dividers at the FB pin, series parts in line; several decoupling caps on a dense supply side become one tidy row on a shared rail). Pins of the same net inside the block are wired automatically with short orthogonal wires, so connections are not needed for ordinary local links. Power rails (VCC, 3V3, 5V, VBUS, ...) and grounds get power/ground symbols. Net labels are drawn only for interface nets: nets listed in interfaces, nets already present elsewhere on the schematic, nets with a single pin in the block, and connector signals that continue to a chip; each gets one label at its outermost pin. List in interfaces every signal net this block shares with blocks you will draw later (UART_TX, I2C_SDA, USB_DP, EN, ...), otherwise it is wired inside but carries no visible label. Every pin number must come from get_part_pins. Pins sharing a name with a pin in nets (both VBUS, both GND, shell pins of a Type-C) are tied to the same net automatically, so one of each is enough. Other pins omitted from nets stay unconnected unless explicitly listed in noConnect. Blocks are placed next to existing block frames, row by row, and connect across blocks and pages through identical net names. Returns the new designators in the order of parts.',
 		input: {
 			type: 'object',
 			properties: {
@@ -93,13 +93,18 @@ export const blockTools: Tool[] = [
 					...rotation !== undefined && { rotation: rotation as 0 | 90 | 180 | 270 },
 				};
 			});
+			const { blocked } = await stockGate(ctx, parts.map(p => p.lcsc), 'draw');
+			if (blocked)
+				return blocked;
+			const { renamed, pinOf } = await resolveBlockPins(ctx, parts);
 			const connections = Array.isArray(input.connections)
 				? (input.connections as Array<Record<string, unknown>>).map((connection, i) => {
 						const endpoint = (value: unknown, label: string) => {
 							if (!value || typeof value !== 'object')
 								throw new Error(`connections[${i}].${label} must be {part, pin}`);
 							const part = (value as Record<string, unknown>).part;
-							const pin = String((value as Record<string, unknown>).pin ?? '').trim();
+							const raw = String((value as Record<string, unknown>).pin ?? '').trim();
+							const pin = Number.isInteger(part) && Number(part) >= 0 && Number(part) < parts.length ? pinOf(Number(part), raw) : raw;
 							if (!Number.isInteger(part) || Number(part) < 0 || Number(part) >= parts.length || !pin)
 								throw new Error(`connections[${i}].${label} has an invalid part index or pin`);
 							return { part: Number(part), pin };
@@ -187,10 +192,82 @@ export const blockTools: Tool[] = [
 				...result,
 				refs: Object.fromEntries(drawn.refs.map((r, i) => [r, block.parts[i]!.lcsc])),
 				...unverified.length && { lifecycleCaveats: unverified },
-				...drawn.page && { page: `The current page was full, so the block went on a new page named "${drawn.page}". Nets still connect across pages by name.` },
+				...renamed.length && { pinNamesMapped: renamed },
+				...drawn.page && { page: `The current page was full, so the block went on the page "${drawn.page}" (an existing page with the block's name is reused before a new one is made). Do not create pages yourself; nets still connect across pages by name.` },
 				...drawn.sheet && { sheet: `The sheet of that page was enlarged to ${drawn.sheet} to fit the block.` },
 				...drawn.outside && { warning: 'Part of the block ended up outside the sheet frame. Run set_sheet_size with size auto (ref: one of the new parts) to fit the sheet around everything on that page.' },
 			};
 		},
 	},
 ];
+
+export async function resolveBlockPins(ctx: Parameters<Tool['run']>[0], parts: BlockDraft['parts'], known?: ReadonlyMap<string, Array<{ number: string; name: string }> | undefined>): Promise<{ renamed: string[]; pinOf: (part: number, pin: string) => string }> {
+	const host = ctx.workspace.host;
+	const tables = new Map(known);
+	if (host.partPins && host.supports?.('partPins') !== false) {
+		await Promise.all([...new Set(parts.map(p => p.lcsc))].filter(lcsc => !tables.has(lcsc)).map(async (lcsc) => {
+			tables.set(lcsc, await host.partPins!(lcsc).then(pins => pins.length ? pins : undefined).catch(() => undefined));
+		}));
+	}
+	const renamed: string[] = [];
+	const problems: string[] = [];
+	const lookup = (lcsc: string, pin: string): string[] | undefined => {
+		const pins = tables.get(lcsc);
+		if (!pins || pins.some(p => p.number === pin))
+			return [pin];
+		const byName = pins.filter(p => p.name.trim().toLowerCase() === pin.toLowerCase());
+		return byName.length ? byName.map(p => p.number) : undefined;
+	};
+	for (const [index, part] of parts.entries()) {
+		const pins = tables.get(part.lcsc);
+		const unknown: string[] = [];
+		const nets: Record<string, string> = {};
+		for (const [pin, net] of Object.entries(part.nets)) {
+			const numbers = lookup(part.lcsc, pin);
+			if (!numbers) {
+				unknown.push(pin);
+				continue;
+			}
+			if (numbers.length !== 1 || numbers[0] !== pin)
+				renamed.push(`parts[${index}] ${part.lcsc}: ${pin} → ${numbers.join(', ')}`);
+			for (const number of numbers) {
+				if (nets[number] && nets[number] !== net)
+					problems.push(`parts[${index}] ${part.lcsc} pin ${number} is given two nets: ${nets[number]} and ${net}`);
+				nets[number] = net;
+			}
+		}
+		const noConnect = part.noConnect?.flatMap((pin) => {
+			const numbers = lookup(part.lcsc, pin);
+			if (!numbers)
+				unknown.push(pin);
+			return numbers ?? [];
+		});
+		for (const pin of noConnect ?? []) {
+			if (Object.hasOwn(nets, pin))
+				problems.push(`parts[${index}] ${part.lcsc} pin ${pin} is both in nets (${nets[pin]}) and noConnect`);
+		}
+		for (const [number, net] of Object.entries({ ...nets })) {
+			const name = pins?.find(p => p.number === number)?.name.trim().toLowerCase();
+			if (!name || /^(?:n\/?c|dnc|-+)$/.test(name))
+				continue;
+			const siblings = pins!.filter(p => p.number !== number && p.name.trim().toLowerCase() === name
+				&& !Object.hasOwn(nets, p.number) && !part.noConnect?.includes(p.number) && !part.noConnect?.includes(p.name));
+			for (const sibling of siblings)
+				nets[sibling.number] = net;
+			if (siblings.length)
+				renamed.push(`parts[${index}] ${part.lcsc}: ${siblings.map(p => p.number).join(', ')} share the name ${name} with ${number}, also tied to ${net}`);
+		}
+		if (unknown.length && pins)
+			problems.push(`parts[${index}] ${part.lcsc} has no pin ${unknown.map(p => `"${p}"`).join(', ')}. Its pins (number(name)): ${pins.map(p => `${p.number}(${p.name})`).join(', ')}`);
+		part.nets = nets;
+		if (noConnect)
+			part.noConnect = [...new Set(noConnect)];
+	}
+	if (problems.length)
+		throw new Error(`Nothing was drawn. Fix the pins and call draw_block again with pin numbers: ${problems.join('; ')}`);
+	const pinOf = (part: number, pin: string) => {
+		const numbers = lookup(parts[part]!.lcsc, pin);
+		return numbers?.length === 1 ? numbers[0]! : pin;
+	};
+	return { renamed, pinOf };
+}

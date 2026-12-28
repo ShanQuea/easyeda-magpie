@@ -196,7 +196,7 @@ export const layoutTools: Tool[] = [
 	},
 	{
 		name: 'set_board_outline',
-		description: 'Draw a board outline in mm, replacing the existing outline: rectangular (width & height), rounded-corner rectangular (width, height & cornerRadius), or custom polygon (polygon: [[x,y], ...] with 3+ vertices in mm). Keep enclosure dimensions the user supplied. The user is asked to confirm.',
+		description: 'Draw a board outline in mm, replacing the existing outline: rectangular (width & height), rounded-corner rectangular (width, height & cornerRadius), or custom polygon (polygon: [[x,y], ...] with 3+ vertices in mm). For a circle, heart or other curved shape use preview_shape and set_shape_outline instead: a hand-written polygon comes out visibly jagged. Keep enclosure dimensions the user supplied. The user is asked to confirm.',
 		input: {
 			type: 'object',
 			properties: {
@@ -594,8 +594,9 @@ export const layoutTools: Tool[] = [
 				throw new Error(`Not on the PCB: ${[...new Set(unknown)].join(', ')}`);
 			// AI 没分块就用原理图上画的块
 			let from: 'given' | 'schematic' | 'circuit' = options.blocks!.length ? 'given' : 'circuit';
-			if (!options.blocks!.length && workspace.schematicBlocks.length) {
-				options.blocks = workspace.schematicBlocks.map(b => ({ name: b.title, refs: b.refs.filter(r => refs.has(r)) })).filter(b => b.refs.length);
+			const drawn = options.blocks!.length ? [] : await workspace.sheetBlocks();
+			if (drawn.length) {
+				options.blocks = drawn.map(b => ({ name: b.title, refs: b.refs.filter(r => refs.has(r)) })).filter(b => b.refs.length);
 				from = 'schematic';
 			}
 			const flips = board.components.filter(part => bottom.has(part.ref) && part.side !== 'bottom');

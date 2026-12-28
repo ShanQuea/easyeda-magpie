@@ -25,7 +25,7 @@ export const GUIDES: Record<string, Guide> = {
 		when: 'before placing decoupling / bulk capacitors or judging get_decoupling',
 		body: `Decoupling placement:
 - One small cap (typically 100 nF) per supply pin or pin pair, on the same side as the chip, as close to that pin as the pads allow. The path that matters is supply pin → cap → ground return: keep both short, with the cap between the pin and the rest of the supply net, not hanging off a branch.
-- On a 2-layer board with a ground pour, the cap's ground pad needs its own via to the pour right at the pad (route_board stitches pour-net pads automatically); a cap whose ground goes a long way round does little.
+- On a 2-layer board with a ground pour, the cap's ground pad needs its own via to the pour right at the pad (route_board gives a via to pads its tracks would close in, check_ground stitches the rest; name a pad in stitchPads only when it must have the closest via); a cap whose ground goes a long way round does little.
 - Smallest value closest to the pin. Bulk caps (µF) can sit a few mm away, near where the supply enters the chip's area or at the regulator output.
 - Analog supplies (VDDA, AVCC, VREF) get their own cap at their pin; follow the datasheet when it asks for a ferrite or extra filtering.
 - Judge "close enough" from the chip's speed and the datasheet's layout example, not from a fixed distance.`,
@@ -41,6 +41,21 @@ export const GUIDES: Record<string, Guide> = {
 - Solid ground under the whole block; exposed pads need thermal vias to the ground pour on the other layer.
 - In set_routing_plan, mark SW as switch-node and the power path as high-current so they get width and keep-away.`,
 	},
+	'motor': {
+		when: 'before choosing parts for anything that drives a motor (FOC, gimbal, force-feedback knob, stepper, brushed) or measures motor current',
+		body: `Motor drivers: the parts have to fit each other, and the mistakes do not show in any rule check.
+- Decide how current is measured before choosing the main chip, because they depend on each other:
+  - Low-side shunts (resistor between the half-bridge and ground) only carry the phase current while the low-side switch is on, so every ADC reading must be triggered by the PWM timer in the middle of that window. That takes a motor-control timer tied to the ADC: STM32 advanced timers, MCPWM on ESP32 / ESP32-S3 / ESP32-C6. ESP32-C3 and ESP32-S2 have no MCPWM, and SimpleFOC does not support low-side sensing on them.
+  - In-line shunts (resistor in series with the motor lead) can be read at any moment and work with any chip that has enough ADC pins, including ESP32-C3. The amplifier sees the full PWM swing on both inputs, so it must be made for that (such as INA240); an ordinary op-amp or current-sense amplifier is not.
+  - Two phases are enough for FOC, the third is minus the sum of the other two; measure three when the user asks for it or pins allow.
+- Current flows both ways: bias the amplifier output at half its supply, then check the range: peak amps × shunt ohms × gain must stay within what is left on each side, and not so small that noise wins. Also check the shunt's power, I²R at peak.
+- Count pins first: PWM per phase (3 or 6), enable, fault, one ADC per measured phase, the encoder bus, plus everything else on the board. Avoid ADC pins the chip cannot use together with its radio; the chip manual says which.
+- The driver's supply range, its peak and continuous current, and its logic levels all come from its manual. A driver that needs 8 V will not run from a 5 V USB port: say so if the user expects that.
+- A motor that is braked or turned by hand pushes energy back into the supply. Put the bulk capacitance the driver manual asks for (usually an electrolytic of 100 µF or more besides the ceramics) right at its supply pins, and check that nothing on that rail is destroyed when it rises.
+- The motor must stay off while the main chip boots: pull the enable (or the PWM inputs) to the off level with a resistor.
+- Magnetic angle sensor: its centre sits on the shaft axis, on the board side that faces the magnet, at the gap the manual gives; keep steel screws and heavy-current tracks away from it. Interfaces differ in speed: I2C is fine for a knob, a fast motor wants SPI or ABZ.
+- State the amps of motor outputs, shunt ends and switch nodes in the brick (amps), keep each shunt's amplifier beside it, and use 4 layers when small analog signals share the board with the motor current.`,
+	},
 	'crystal': {
 		when: 'before placing a crystal or oscillator, or checking its load capacitors',
 		body: `Crystals:
@@ -55,6 +70,7 @@ export const GUIDES: Record<string, Guide> = {
 - Full speed (12 Mbit/s, e.g. STM32F1/F4 FS, ESP32-S3 native USB, CH32): edges of a few ns over a few cm of trace, so impedance control is not needed. Route D+ and D- side by side, similar length, on one layer, as short as possible, no stubs and preferably no vias. Do not ask the user to change differential pair rules for full-speed USB.
 - High speed (480 Mbit/s): 90 Ω differential impedance needs a controlled stackup (usually 4 layers); tell the user it is an order-time setting and check the board for it.
 - ESD protection (e.g. USBLC6) right at the connector, the lines passing through its pads on the way to the chip, not branched off.
+- A Type-C plug whose footprint passes the design rules by itself: C165948 (16 pins, used by the built-in bricks). Several others in the library have pads closer to their slots than the rule allows, and no layout can fix that.
 - Type-C as a device: CC1 and CC2 each need their own 5.1 kΩ to ground. Some MCUs (STM32F103 family) need an external 1.5 kΩ pull-up on D+ to 3.3 V.
 - Connector on the board edge, plug side out; the chip's USB pins turned toward it.`,
 	},

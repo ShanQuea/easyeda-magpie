@@ -3,11 +3,13 @@ import type { PlannedPart, PlanPart, Pose } from './block-plan';
 import type { NetlistJson } from './netlist';
 import { symbolPins } from '@jlc-magpie/source';
 import { SCHEMATIC_GRID as GRID, groundStub, labelOrientation, snapSchematic } from './block-layout';
-import { conflicts, nextSlot, planBlock, POWER_NET, turned } from './block-plan';
-import { locate, openPageOf } from './locate';
+import { conflicts, loose, nextSlot, planBlock, POWER_NET, splitCrosses } from './block-plan';
+import { forgetPages, locate, openPageOf } from './locate';
 import { log } from './log';
+import { modifyComponent } from './modify';
 import { netlistText, openSchematic, partIn, waitForNetlist } from './netlist';
 import { deviceByLcsc } from './parts';
+import { removeConfirmed } from './remove';
 import { resizeSheet, sheetBox } from './sheet';
 import { insideFrame, overlaps, SHEET_SIZES, sizeOf, usable } from './sheet-fit';
 
@@ -82,7 +84,7 @@ export async function renameNet(from: string, to: string): Promise<void> {
 		await schematicEdit(async (undo) => {
 			for (const edit of edits)
 				await edit(undo);
-			await verify(n => before.every(p => pinNet(n, p) === (p.net === from ? to : p.net)), `${from} 改名为 ${to}`);
+			await verify(n => wiringKept(n, before, undefined, p => p.net === from ? to : p.net), `${from} 改名为 ${to}`);
 		});
 	}
 	finally {
@@ -111,7 +113,7 @@ export async function connectPin(ref: string, pinNumber: string, net: string): P
 		}
 		await attach(pin, net, STUB, undo);
 		await verify(n => partIn(n, ref)?.pinInfoMap?.[pinNumber]?.net === net
-			&& before.every(p => p === target || pinNet(n, p) === p.net), `${ref}.${pinNumber} 接到 ${net}`);
+			&& wiringKept(n, before, p => p === target), `${ref}.${pinNumber} 接到 ${net}`);
 	});
 }
 
@@ -137,6 +139,33 @@ async function readPinNets(): Promise<PinNet[]> {
 
 function pinNet(n: NetlistJson, pin: PinNet): string {
 	return partIn(n, pin.ref)?.pinInfoMap?.[pin.number]?.net || '';
+}
+
+export function wiringKept(n: NetlistJson, before: PinNet[], skip: (pin: PinNet) => boolean = () => false, expect: (pin: PinNet) => string = pin => pin.net): boolean {
+	const renumbered = new Map<string, string>();
+	const used = new Set<string>();
+	for (const pin of before) {
+		if (skip(pin))
+			continue;
+		const want = expect(pin);
+		const now = pinNet(n, pin);
+		if (!want.startsWith('$')) {
+			if (now !== want)
+				return false;
+			continue;
+		}
+		const seen = renumbered.get(want);
+		if (seen === undefined) {
+			if (!now.startsWith('$') || used.has(now))
+				return false;
+			renumbered.set(want, now);
+			used.add(now);
+		}
+		else if (seen !== now) {
+			return false;
+		}
+	}
+	return true;
 }
 
 async function schematicEdit(run: (undo: Undo) => Promise<void>): Promise<void> {
@@ -202,8 +231,8 @@ async function placePartOnce(lcsc: string, near: string, nets: Record<string, st
 		await eda.sch_PrimitiveComponent.delete(created);
 		throw new Error(`${near} 附近没找到空地，请手动放`);
 	}
-	const ref = await nextDesignator(created.getState_Designator());
-	await eda.sch_PrimitiveComponent.modify(id, { x: spot[0], y: spot[1], designator: ref });
+	let ref = await nextDesignator(created.getState_Designator());
+	await modifyComponent(id, { x: spot[0], y: spot[1], designator: ref }, `挪动并编号 ${ref}`);
 
 	const moved = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id) ?? [];
 	checkGrid(moved, nets, lcsc);
@@ -214,7 +243,10 @@ async function placePartOnce(lcsc: string, near: string, nets: Record<string, st
 		await attach(pin, net);
 		log(`placePart: pin ${number} → ${net}`);
 	}
-	await verify(n => placedPartMatches(n, ref, lcsc, nets), `${ref} 料号与接线`);
+	await verify(async (n) => {
+		ref = (await designatorsOf([created.getState_PrimitiveId()]))[0] ?? ref;
+		return placedPartMatches(n, ref, lcsc, nets);
+	}, `${ref} 料号与接线`);
 	return ref;
 }
 
@@ -274,12 +306,17 @@ async function symbolOf(device: ILIB_DeviceSearchItem): Promise<{ uuid: string; 
 	return undefined;
 }
 
+const measuredShapes: Shapes = new Map();
+
 export async function drawBlock(block: BlockDraft): Promise<{ refs: string[]; outside?: boolean; page?: string; sheet?: string }> {
-	const before = await pageIds();
+	let before = await pageIds();
 	try {
-		return await drawBlockOnce(block);
+		return await drawBlockOnce(block, async () => {
+			before = await pageIds();
+		});
 	}
 	catch (error) {
+		measuredShapes.clear();
 		const removed = await rollback(before).catch((e: unknown) => {
 			log(`drawBlock rollback: ${e instanceof Error ? e.message : String(e)}`);
 			return -1;
@@ -305,56 +342,104 @@ export async function rollback(before: PageIds): Promise<number> {
 	const now = await pageIds();
 	const fresh = (k: keyof PageIds) => [...now[k]].filter(id => !before[k].has(id));
 	const [parts, wires, polygons, texts] = [fresh('parts'), fresh('wires'), fresh('polygons'), fresh('texts')];
-	if (wires.length)
-		await eda.sch_PrimitiveWire.delete(wires);
-	if (parts.length)
-		await eda.sch_PrimitiveComponent.delete(parts);
-	if (polygons.length)
-		await eda.sch_PrimitivePolygon.delete(polygons);
-	if (texts.length)
-		await eda.sch_PrimitiveText.delete(texts);
-	log(`drawBlock rollback: ${parts.length} parts, ${wires.length} wires, ${polygons.length + texts.length} frame/text`);
-	return parts.length + wires.length + polygons.length + texts.length;
+	const left = [
+		...await removeConfirmed(eda.sch_PrimitiveWire, wires, () => eda.sch_PrimitiveWire.getAllPrimitiveId(), '导线'),
+		...await removeConfirmed(eda.sch_PrimitiveComponent, parts, () => eda.sch_PrimitiveComponent.getAllPrimitiveId(undefined, false), '器件'),
+		...await removeConfirmed(eda.sch_PrimitivePolygon, polygons, () => eda.sch_PrimitivePolygon.getAllPrimitiveId(), '块框'),
+		...await removeConfirmed(eda.sch_PrimitiveText, texts, () => eda.sch_PrimitiveText.getAllPrimitiveId(), '文字'),
+	];
+	const total = parts.length + wires.length + polygons.length + texts.length;
+	log(`drawBlock rollback: ${parts.length} parts, ${wires.length} wires, ${polygons.length + texts.length} frame/text${left.length ? `, ${left.length} left` : ''}`);
+	if (left.length)
+		throw new Error(`${left.length}/${total} 个图元删不掉`);
+	return total;
 }
 
-async function drawBlockOnce(block: BlockDraft): Promise<{ refs: string[]; outside?: boolean; page?: string; sheet?: string }> {
+const shapeKey = (part: BlockDraft['parts'][number]) => [part.lcsc, part.rotation, part.placement].join('|');
+const spanOf = (poses: PlanPart['poses']) => Math.max(...Object.values(poses).map(p => Math.max(p.body[2] - p.body[0], p.body[3] - p.body[1])));
+
+async function together<T>(items: T[], limit: number, run: (item: T, i: number) => Promise<void>): Promise<void> {
+	let next = 0;
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+		while (next < items.length) {
+			const i = next++;
+			await run(items[i]!, i);
+		}
+	}));
+}
+
+async function drawBlockOnce(block: BlockDraft, entered: () => Promise<void>): Promise<{ refs: string[]; outside?: boolean; page?: string; sheet?: string }> {
 	const pad = STUB * 2;
 	const fontSize = await titleSize() ?? TITLE_SIZE;
 	const head = fontSize * 2 + pad;
 	const kinds = await readFlagKinds();
 	const railOf = (net: string): FlagKind | undefined => powerKind(net, kinds) ?? (POWER_NET.test(net) ? 'Power' : undefined);
 	const blockNets = new Set(block.parts.flatMap(p => Object.values(p.nets)));
-	const existing = (await readPinNets().catch(() => [])).map(p => p.net).filter(net => blockNets.has(net));
+	const wired = await readPinNets().catch(() => undefined);
+	const existing = (wired ?? []).map(p => p.net).filter(net => blockNets.has(net));
+	const usedRefs = wired?.map(p => p.ref);
 	const interfaces = [...new Set([...existing, ...block.interfaces ?? []])];
 
+	const shapes = measuredShapes;
 	const prepare = async () => {
 		const taken = await obstacles('');
 		const parked = taken.length ? bounds(taken.flatMap(r => [[r[0], r[1]], [r[2], r[3]]] as Point[])) : [0, 0, 0, 0] as Rect;
 		const measured: Measured[] = [];
 		let mx = parked[2] + pad * 4;
-		for (const part of block.parts) {
-			const m = await measure(part, mx, parked[3]);
-			measured.push(m);
+		await Promise.all([...new Set(block.parts.map(p => p.lcsc))].map(deviceByLcsc));
+		for (const [i, part] of block.parts.entries()) {
+			const known = shapes.get(shapeKey(part));
+			if (known) {
+				checkPins(part, Object.values(known.poses)[0]!.pins.map(p => p.number));
+				measured[i] = { part, id: '', placeholder: known.placeholder, plan: planPart(part, known), span: spanOf(known.poses) };
+				continue;
+			}
+			const m = await measure(part, mx, parked[3], shapes);
+			measured[i] = m;
 			mx += m.span + pad;
 		}
 		const plan = planBlock({ parts: measured.map(m => m.plan), layout: block.layout, connections: block.connections, interfaces, railOf });
 		const problems = conflicts(plan, block.parts.map(p => p.nets));
 		if (problems.length)
 			throw new Error(`「${block.title}」排出来的连线会让不同网络碰在一起：${problems.slice(0, 3).join('；')}`);
+		const missed = loose(plan, block.parts.map(p => p.nets));
+		if (missed.length)
+			throw new Error(`「${block.title}」有脚没接上：${missed.slice(0, 3).join('；')}`);
 		for (const warning of plan.warnings)
 			log(`drawBlock: ${warning}`);
-		const size: Point = [plan.bounds[2] - plan.bounds[0] + pad * 2, plan.bounds[3] - plan.bounds[1] + pad + head];
+		const size: Point = [Math.max(plan.bounds[2] - plan.bounds[0], titleWidth(block.title, fontSize)) + pad * 2, plan.bounds[3] - plan.bounds[1] + pad + head];
 		return { taken, parked, measured, plan, size };
 	};
 
 	let { taken, parked, measured, plan, size } = await prepare();
 	let spot = await blockSpot(size, taken);
 	let page: string | undefined;
+	const clearMeasured = async () => {
+		const left = await removeConfirmed(eda.sch_PrimitiveComponent, measured.flatMap(m => m.id || []), () => eda.sch_PrimitiveComponent.getAllPrimitiveId(undefined, false), '量尺寸放的器件');
+		if (left.length)
+			throw new Error(`换页前量尺寸放的 ${left.length} 个器件删不掉`);
+	};
 	if (!spot) {
-		await eda.sch_PrimitiveComponent.delete(measured.map(m => m.id));
-		page = await newPage(block.title);
+		await clearMeasured();
+		const same = await pageNamed(block.title);
+		if (same && await enterPage(same.uuid)) {
+			await entered();
+			({ taken, parked, measured, plan, size } = await prepare());
+			spot = await blockSpot(size, taken);
+			if (spot)
+				page = same.name;
+			else
+				await clearMeasured();
+		}
+	}
+	if (!spot && !page) {
+		const created = await newPage(await freePageName(block.title));
+		if (created) {
+			await entered();
+			page = (await eda.dmt_Schematic.getSchematicPageInfo(created))?.name ?? block.title;
+		}
 		({ taken, parked, measured, plan, size } = await prepare());
-		if (page)
+		if (created)
 			spot = await blockSpot(size, taken);
 	}
 	let grown: string | undefined;
@@ -376,28 +461,73 @@ async function drawBlockOnce(block: BlockDraft): Promise<{ refs: string[]; outsi
 	const dx = snapSchematic(origin[0] + pad - plan.bounds[0]);
 	const dy = snapSchematic(origin[1] - head - plan.bounds[3]);
 	const moved = (p: Point): Point => [p[0] + dx, p[1] + dy];
+	const rest = measured.filter(m => !m.id);
+	const put = async (m: Measured) => {
+		const at = plan.parts[measured.indexOf(m)]!;
+		m.id = (await createPart(m.part.lcsc, shapes.get(shapeKey(m.part))!.device, ...moved([at.x, at.y]), at.rotation)).getState_PrimitiveId();
+	};
+	if (rest.length) {
+		await Promise.all(rest.map(put));
+		const real = new Set(await eda.sch_PrimitiveComponent.getAllPrimitiveId(undefined, false));
+		for (const m of rest.filter(m => !real.has(m.id))) {
+			log(`drawBlock: ${m.part.lcsc} was dropped, placing it again`);
+			await put(m);
+		}
+	}
 	const refs: string[] = [];
-	for (const [i, m] of measured.entries())
-		refs[i] = await commit(m, plan.parts[i]!, dx, dy);
+	const refOf = await designatorsFrom(usedRefs);
+	measured.forEach((m, i) => refs[i] = refOf(m.placeholder));
+	await together(measured, 6, (m, i) => commit(m, plan.parts[i]!, dx, dy, refs[i]!));
 	const labelled = typeof eda.sch_PrimitiveAttribute?.createNetLabel === 'function';
 	const named = new Map<string, string>();
+	const plain: string[] = [];
 	for (const wire of plan.wires) {
 		const tagged = labelled && plan.labels.find(l => l.net === wire.net && wire.lines.some(line => line.some(p => p[0] === l.at[0] && p[1] === l.at[1])));
-		const created = await eda.sch_PrimitiveWire.create(wire.lines.map(([a, b]) => [...moved(a), ...moved(b)]), tagged ? undefined : wire.net);
+		let created: ISCH_PrimitiveWire | undefined;
+		for (const group of splitCrosses(wire.lines)) {
+			const lines = group.map(([a, b]) => [...moved(a), ...moved(b)]);
+			created = await Promise.resolve(eda.sch_PrimitiveWire.create(lines, tagged ? undefined : wire.net)).catch((error: unknown) => {
+				log(`drawBlock wire ${wire.net} ${JSON.stringify(lines)}: ${error instanceof Error ? error.message : String(error)}`);
+				return undefined;
+			});
+			if (!created)
+				break;
+		}
 		if (!created)
-			throw new Error(`没能画出「${block.title}」里 ${wire.net} 的连线`);
+			throw new Error(`没能画出「${block.title}」里 ${wire.net} 的连线（和零件无关，是这根线的走法嘉立创不收）`);
 		if (tagged)
 			named.set(tagged.at.join(','), created.getState_PrimitiveId());
+		else
+			plain.push(created.getState_PrimitiveId());
 	}
+	await together(plain, 6, hideWireName);
+	const putFlag = async (flag: typeof plan.flags[number]) => (await eda.sch_PrimitiveComponent.createNetFlag(flag.kind, flag.net, ...moved(flag.at), flag.rotation).catch((error: unknown) => {
+		log(`drawBlock flag ${flag.kind} ${flag.net} at ${moved(flag.at).join(',')}: ${error instanceof Error ? error.message : String(error)}`);
+		return undefined;
+	}))?.getState_PrimitiveId();
+	const seen = new Set<string>();
+	const [heads, tails] = [[] as typeof plan.flags, [] as typeof plan.flags];
 	for (const flag of plan.flags) {
-		if (!await eda.sch_PrimitiveComponent.createNetFlag(flag.kind, flag.net, ...moved(flag.at), flag.rotation))
+		(seen.has(`${flag.kind} ${flag.net}`) ? tails : heads).push(flag);
+		seen.add(`${flag.kind} ${flag.net}`);
+	}
+	for (const flag of heads) {
+		if (!await putFlag(flag))
 			throw new Error(`没能放 ${flag.net} 标识`);
 	}
+	if (tails.length) {
+		const ids = await Promise.all(tails.map(putFlag));
+		const real = new Set(await eda.sch_PrimitiveComponent.getAllPrimitiveId(undefined, false));
+		for (const [i, flag] of tails.entries()) {
+			if (!(ids[i] && real.has(ids[i])) && !await putFlag(flag))
+				throw new Error(`没能放 ${flag.net} 标识`);
+		}
+	}
 	for (const label of labelled ? plan.labels : []) {
-		if (await netLabelAt(moved(label.at), label.net, label.direction))
+		const wire = named.get(label.at.join(','));
+		if (await netLabelAt(moved(label.at), label.net, label.direction, wire))
 			continue;
 		// 标签没放上就退回带名字的线
-		const wire = named.get(label.at.join(','));
 		log(`drawBlock: ${label.net} 的网络标签没放上，改用导线上的网络名`);
 		if (wire && !await eda.sch_PrimitiveWire.modify(wire, { net: label.net }))
 			throw new Error(`没能给 ${label.net} 标网络名`);
@@ -405,11 +535,56 @@ async function drawBlockOnce(block: BlockDraft): Promise<{ refs: string[]; outsi
 	const frame: Rect = [origin[0], origin[1] - size[1], origin[0] + size[0], origin[1]];
 	await eda.sch_PrimitivePolygon.create([frame[0], frame[3], frame[2], frame[3], frame[2], frame[1], frame[0], frame[1], frame[0], frame[3]]);
 	await eda.sch_PrimitiveText.create(frame[0] + pad, frame[3] - pad, block.title, 0, null, null, fontSize, true);
-	await verify(n => block.parts.every((part, i) => placedPartMatches(n, refs[i]!, part.lcsc, part.nets)), `「${block.title}」料号与接线`);
+	const placed = block.parts.map((part, i) => ({ ref: refs[i]!, lcsc: part.lcsc, nets: part.nets }));
+	const matches = async (n: NetlistJson) => {
+		const real = await designatorsOf(measured.map(m => m.id));
+		for (const [i, p] of placed.entries())
+			refs[i] = p.ref = real[i] ?? p.ref;
+		return placed.every(p => placedPartMatches(n, p.ref, p.lcsc, p.nets));
+	};
+	if (!await waitForNetlist(matches)) {
+		const text = await netlistText().catch(() => '');
+		log(`drawBlock mismatch: netlist has ${Object.values((JSON.parse(text || '{}') as NetlistJson).components ?? {}).map(c => c.props.Designator).join(' ')}; page has ${(await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, false)).map(c => c.getState_Designator()).join(' ')}; wanted ${refs.join(' ')}`);
+		const problems = text ? netMismatches(JSON.parse(text) as NetlistJson, placed) : [];
+		throw new Error(`「${block.title}」画完核对网表没对上${problems.length ? `：${problems.slice(0, 8).join('；')}${problems.length > 8 ? ` 等 ${problems.length} 处` : ''}` : '（读不到网表）'}`);
+	}
 	// 画完再量一次：框里没装下就如实说
 	const box = await sheetBox();
 	const outside = box && !insideFrame([frame], box);
-	return { refs, ...outside && { outside: true }, ...page && { page: block.title }, ...grown && { sheet: grown } };
+	return { refs, ...outside && { outside: true }, ...page && { page }, ...grown && { sheet: grown } };
+}
+
+export async function designatorsOf(ids: string[]): Promise<Array<string | undefined>> {
+	const now = new Map((await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, false)).map(c => [c.getState_PrimitiveId(), c.getState_Designator()]));
+	return ids.map(id => now.get(id) || undefined);
+}
+
+async function pageNamed(title: string): Promise<IDMT_SchematicPageItem | undefined> {
+	const schematic = await eda.dmt_Schematic.getCurrentSchematicInfo().catch(() => undefined);
+	const current = (await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid;
+	return schematic?.page.find(p => p.uuid !== current && p.name.trim().toLocaleLowerCase() === title.trim().toLocaleLowerCase());
+}
+
+async function freePageName(title: string): Promise<string> {
+	const schematic = await eda.dmt_Schematic.getCurrentSchematicInfo().catch(() => undefined);
+	const names = new Set(schematic?.page.map(p => p.name.trim().toLocaleLowerCase()) ?? []);
+	let name = title;
+	for (let n = 2; names.has(name.toLocaleLowerCase()); n++)
+		name = `${title} (${n})`;
+	return name;
+}
+
+/** 打开已有的一页，等它真成了当前页 */
+async function enterPage(id: string): Promise<boolean> {
+	await eda.dmt_EditorControl.openDocument(id);
+	for (let attempt = 0; attempt < 20; attempt++) {
+		if ((await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid === id) {
+			forgetPages();
+			return true;
+		}
+		await delay(250);
+	}
+	return false;
 }
 
 export async function newPage(title: string): Promise<string | undefined> {
@@ -473,6 +648,9 @@ function delay(ms: number): Promise<void> {
 	return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/** 量过的料：器件和各个角度的外形 */
+type Shapes = Map<string, { device: ILIB_DeviceSearchItem; poses: PlanPart['poses']; placeholder?: string }>;
+
 interface Measured {
 	part: BlockDraft['parts'][number];
 	id: string;
@@ -481,67 +659,92 @@ interface Measured {
 	span: number;
 }
 
-async function measure(part: BlockDraft['parts'][number], x: number, y: number): Promise<Measured> {
+async function createPart(lcsc: string, device: ILIB_DeviceSearchItem, x: number, y: number, rotation = 0) {
+	const created = await withTimeout(
+		eda.sch_PrimitiveComponent.create(device, x, y, undefined, rotation, false, true, true),
+		20_000,
+		`嘉立创放置 ${lcsc} 超时，请看看画布上有没有多出一个位号为 ? 的器件`,
+	).catch((error: unknown) => {
+		throw new Error(`放置 ${lcsc} 失败：${error instanceof Error ? error.message : String(error)}`);
+	});
+	if (!created)
+		throw new Error(`放置 ${lcsc} 失败`);
+	return created;
+}
+
+function planPart(part: BlockDraft['parts'][number], shape: { poses: PlanPart['poses']; placeholder?: string }): PlanPart {
+	return {
+		nets: part.nets,
+		poses: shape.poses,
+		connector: /^(?:J|CN|CON|USB|P)$/i.test((shape.placeholder ?? '').replace(/[^A-Z]/gi, '')),
+		row: part.placement === 'row',
+	};
+}
+
+function checkPins(part: BlockDraft['parts'][number], numbers: string[]): void {
+	const missing = [...Object.keys(part.nets), ...part.noConnect ?? []].find(number => !numbers.includes(number));
+	if (missing !== undefined)
+		throw new Error(`${part.lcsc} 没有 ${missing} 号脚`);
+}
+
+async function measure(part: BlockDraft['parts'][number], x: number, y: number, shapes: Shapes): Promise<Measured> {
+	const key = shapeKey(part);
 	x = snapSchematic(x);
 	y = snapSchematic(y);
 	const device = await deviceByLcsc(part.lcsc);
 	if (!device)
 		throw new Error(`器件库里没有带封装的 ${part.lcsc}`);
-	const created = await withTimeout(
-		eda.sch_PrimitiveComponent.create(device, x, y, undefined, 0, false, true, true),
-		20_000,
-		`嘉立创放置 ${part.lcsc} 超时，请看看画布上有没有多出一个位号为 ? 的器件`,
-	);
-	if (!created)
-		throw new Error(`放置 ${part.lcsc} 失败`);
+	const created = await createPart(part.lcsc, device, x, y);
 	const id = created.getState_PrimitiveId();
 	const pinsOf = async () => (await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id) ?? []);
 	const pins = await pinsOf();
-	for (const number of [...Object.keys(part.nets), ...part.noConnect ?? []]) {
-		if (!pins.some(p => p.getState_PinNumber() === number))
-			throw new Error(`${part.lcsc} 没有 ${number} 号脚`);
-	}
+	checkPins(part, pins.map(p => p.getState_PinNumber()));
 	const pose = async (): Promise<Pose> => {
 		const now = (await pinsOf()).map(p => ({ number: p.getState_PinNumber(), x: snapSchematic(p.getState_X() - x), y: snapSchematic(p.getState_Y() - y), rotation: p.getState_Rotation() }));
 		const box = await eda.sch_Primitive.getPrimitivesBBox([id]).catch(() => undefined);
 		const points: Point[] = now.map(p => [p.x, p.y]);
 		if (box)
 			points.push([box.minX - x, box.minY - y], [box.maxX - x, box.maxY - y]);
+		if (now.length <= 3) {
+			const texts = (await eda.sch_PrimitiveAttribute.getAll(id).catch(() => [])).filter(a => a.getState_ValueVisible() || a.getState_KeyVisible());
+			const words = texts.length ? await eda.sch_Primitive.getPrimitivesBBox(texts.map(a => a.getState_PrimitiveId())).catch(() => undefined) : undefined;
+			if (words)
+				points.push([words.minX - x, words.minY - y], [words.maxX - x, words.maxY - y]);
+		}
 		return { pins: now, body: bounds(points) };
 	};
 	const poses: PlanPart['poses'] = {};
 	if (part.rotation !== undefined) {
 		if (part.rotation)
-			await eda.sch_PrimitiveComponent.modify(id, { rotation: part.rotation });
+			await modifyComponent(id, { rotation: part.rotation }, `旋转 ${part.lcsc}`);
 		poses[part.rotation] = await pose();
 	}
 	else if (pins.length === 2 && part.placement !== 'row') {
-		const flat = await pose();
-		await eda.sch_PrimitiveComponent.modify(id, { rotation: 90 });
-		const upright = await pose();
-		Object.assign(poses, { 0: flat, 90: upright, 180: turned(flat), 270: turned(upright) });
+		poses[0] = await pose();
+		for (const rotation of [90, 180, 270] as const) {
+			await modifyComponent(id, { rotation }, `旋转 ${part.lcsc}`);
+			poses[rotation] = await pose();
+		}
 	}
 	else {
 		poses[0] = await pose();
 	}
-	const placeholder = created.getState_Designator();
-	const prefix = (placeholder ?? '').replace(/[^A-Z]/gi, '');
-	const span = Math.max(...Object.values(poses).map(p => Math.max(p.body[2] - p.body[0], p.body[3] - p.body[1])));
-	return {
-		part,
-		id,
-		placeholder,
-		plan: { nets: part.nets, poses, connector: /^(?:J|CN|CON|USB|P)$/i.test(prefix), row: part.placement === 'row' },
-		span,
-	};
+	const shape = { device, poses, placeholder: created.getState_Designator() };
+	shapes.set(key, shape);
+	return { part, id, placeholder: shape.placeholder, plan: planPart(part, shape), span: spanOf(poses) };
 }
 
-async function commit(m: Measured, placed: PlannedPart, dx: number, dy: number): Promise<string> {
+async function commit(m: Measured, placed: PlannedPart, dx: number, dy: number, ref: string): Promise<void> {
 	const x = placed.x + dx;
 	const y = placed.y + dy;
-	const ref = await nextDesignator(m.placeholder);
-	await eda.sch_PrimitiveComponent.modify(m.id, { x, y, rotation: placed.rotation, designator: ref });
-	const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(m.id) ?? [];
+	await modifyComponent(m.id, { x, y, rotation: placed.rotation, designator: ref }, `把 ${m.part.lcsc} 挪到排好的位置并编号 ${ref}`);
+	let pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(m.id) ?? [];
+	const drift = commonDrift(pins.map(p => [p.getState_X(), p.getState_Y()]));
+	if (drift) {
+		log(`drawBlock: ${m.part.lcsc} symbol origin is off grid by ${drift.join(',')}`);
+		await modifyComponent(m.id, { x: x - drift[0], y: y - drift[1] }, `把 ${m.part.lcsc} 的脚对到格点上`);
+		pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(m.id) ?? [];
+	}
 	checkGrid(pins, m.part.nets, m.part.lcsc);
 	for (const want of placed.pins) {
 		const pin = pins.find(p => p.getState_PinNumber() === want.number);
@@ -557,7 +760,6 @@ async function commit(m: Measured, placed: PlannedPart, dx: number, dy: number):
 			throw new Error(`没能标记 ${ref}.${number} 为非连接`);
 	}
 	log(`drawBlock: ${ref} (${m.part.lcsc}) at ${x},${y} ${placed.rotation}°`);
-	return ref;
 }
 
 async function blockSpot(size: Point, taken: Rect[]): Promise<Point | undefined> {
@@ -607,7 +809,7 @@ export async function drawings(padding = GRID, texts = true): Promise<Rect[]> {
 	return rects;
 }
 
-async function netLabelAt(end: Point, net: string, rotation: number): Promise<boolean> {
+async function netLabelAt(end: Point, net: string, rotation: number, wire?: string): Promise<boolean> {
 	let attr: ISCH_PrimitiveAttribute | undefined;
 	try {
 		attr = await eda.sch_PrimitiveAttribute.createNetLabel(end[0], end[1], net);
@@ -616,6 +818,7 @@ async function netLabelAt(end: Point, net: string, rotation: number): Promise<bo
 		log(`createNetLabel: ${error instanceof Error ? error.message : String(error)}`);
 		return false;
 	}
+	attr ??= await findLabel(end, net, wire);
 	if (!attr)
 		return false;
 
@@ -640,6 +843,23 @@ async function netLabelAt(end: Point, net: string, rotation: number): Promise<bo
 	}
 }
 
+async function findLabel(at: Point, net: string, wire?: string): Promise<ISCH_PrimitiveAttribute | undefined> {
+	const attrs = await eda.sch_PrimitiveAttribute.getAll(wire).catch(() => []);
+	const named = attrs.filter(a => a.getState_Key() === 'Name' && a.getState_Value() === net);
+	const near = (a: ISCH_PrimitiveAttribute) => Math.hypot((a.getState_X() ?? Infinity) - at[0], (a.getState_Y() ?? Infinity) - at[1]);
+	return named.sort((a, b) => near(a) - near(b)).find(a => near(a) < 1);
+}
+
+async function hideWireName(wire: string): Promise<void> {
+	const attrs = await eda.sch_PrimitiveAttribute.getAll(wire).catch(() => []);
+	for (const attr of attrs.filter(a => a.getState_Key() === 'Name' && a.getState_ValueVisible() !== false))
+		await eda.sch_PrimitiveAttribute.modify(attr.getState_PrimitiveId(), { valueVisible: false }).catch(() => undefined);
+}
+
+export function titleWidth(title: string, fontSize: number): number {
+	return snapSchematic([...title].reduce((sum, c) => sum + (c.charCodeAt(0) > 0xFF ? 1 : 0.6), 0) * fontSize);
+}
+
 async function titleSize(): Promise<number | undefined> {
 	const count = new Map<number, number>();
 	for (const t of await eda.sch_PrimitiveText.getAll().catch(() => [])) {
@@ -659,7 +879,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 	});
 }
 
-export async function verify(ready: (netlist: NetlistJson) => boolean, what: string): Promise<void> {
+export async function verify(ready: (netlist: NetlistJson) => boolean | Promise<boolean>, what: string): Promise<void> {
 	if (!await waitForNetlist(ready))
 		throw new Error(`${what} 没有生效，请在画布上检查（可以 Ctrl+Z 撤销）`);
 }
@@ -723,19 +943,81 @@ async function attach(pin: ISCH_PrimitiveComponentPin, net: string, length = STU
 	}
 	const kind = powerKind(net, await readFlagKinds());
 	const ground = kind !== undefined && kind !== 'Power';
-	const path = ground ? groundStub(at, pin.getState_Rotation(), STUB) : [at, outward(pin, kind ? STUB : length)];
+	const canLabel = typeof eda.sch_PrimitiveAttribute?.createNetLabel === 'function';
+	const candidates: Array<{ path: Point[]; flag: boolean }> = [
+		{ path: ground ? groundStub(at, pin.getState_Rotation(), STUB) : [at, outward(pin, kind ? STUB : length)], flag: !!kind },
+		...[length, length * 2, length * 3].map(l => ({ path: [at, outward(pin, l)], flag: false })),
+	];
+	const taken = await occupiedPoints(at);
+	const wires = await eda.sch_PrimitiveWire.getAll();
+	const choice = candidates.find(c => pathClear(c.path, c.flag, taken, wires));
+	if (!choice)
+		throw new Error(`${pin.getState_PinNumber()} 号脚往外引线都会碰到别的脚或导线，没有画（免得接错）。请先挪开旁边的东西，或用 draw_block 整块重画`);
+	const path = choice.path;
 	const end = path.at(-1)!;
-	const wire = await eda.sch_PrimitiveWire.create(path.flat(), kind ? undefined : net);
+	const flagged = choice.flag;
+	const labelled = !flagged && canLabel;
+	const wire = await eda.sch_PrimitiveWire.create(path.flat(), flagged || labelled ? undefined : net);
 	if (!wire)
 		throw new Error(`没能在 ${pin.getState_PinNumber()} 号脚上画线`);
 	undo?.push(() => eda.sch_PrimitiveWire.delete(wire.getState_PrimitiveId()));
-	if (kind) {
+	if (labelled && !await netLabelAt(end, net, pin.getState_Rotation(), wire.getState_PrimitiveId())) {
+		if (!await eda.sch_PrimitiveWire.modify(wire.getState_PrimitiveId(), { net }))
+			throw new Error(`没能给 ${pin.getState_PinNumber()} 号脚标网络名 ${net}`);
+	}
+	if (flagged) {
 		const rotation = ground ? 0 : (pin.getState_Rotation() + 270) % 360;
-		const flag = await eda.sch_PrimitiveComponent.createNetFlag(kind, net, ...end, rotation);
+		const flag = await eda.sch_PrimitiveComponent.createNetFlag(kind!, net, ...end, rotation);
 		if (!flag)
 			throw new Error(`没能放 ${net} 标识`);
 		undo?.push(() => eda.sch_PrimitiveComponent.delete(flag.getState_PrimitiveId()));
 	}
+}
+
+async function occupiedPoints(at: Point): Promise<Point[]> {
+	const points: Point[] = [];
+	for (const c of await eda.sch_PrimitiveComponent.getAll(undefined, false)) {
+		if (c.getState_ComponentType() === 'sheet')
+			continue;
+		for (const p of await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId()) ?? []) {
+			points.push([p.getState_X(), p.getState_Y()]);
+			if (p.getState_X() !== at[0] || p.getState_Y() !== at[1])
+				points.push(outward(p, STUB));
+		}
+	}
+	return points.filter(p => p[0] !== at[0] || p[1] !== at[1]);
+}
+
+export function pathClear(path: Point[], flag: boolean, taken: Point[], wires: ISCH_PrimitiveWire[]): boolean {
+	const segs: Array<[Point, Point]> = path.slice(1).map((p, i) => [path[i]!, p]);
+	const ends = wires.flatMap(w => polylines(w).flatMap(line => [[line[0]!, line[1]!], [line.at(-2)!, line.at(-1)!]] as Point[]));
+	const wireSegs = wires.flatMap(w => polylines(w).flatMap((line) => {
+		const out: Array<[Point, Point]> = [];
+		for (let i = 0; i + 3 < line.length; i += 2)
+			out.push([[line[i]!, line[i + 1]!], [line[i + 2]!, line[i + 3]!]]);
+		return out;
+	}));
+	const start = path[0]!;
+	const notStart = (p: Point) => p[0] !== start[0] || p[1] !== start[1];
+	if ([...taken, ...ends].some(p => notStart(p) && segs.some(s => onSeg(p, s))))
+		return false;
+	// 拐点和终点落在别的线上也会接上
+	if (path.slice(1).some(p => wireSegs.some(s => onSeg(p, s))))
+		return false;
+	if (flag) {
+		const end = path.at(-1)!;
+		const near = (p: Point) => Math.abs(p[0] - end[0]) <= GRID * 2 && Math.abs(p[1] - end[1]) <= GRID * 2;
+		if ([...taken, ...ends].some(p => notStart(p) && near(p) && !segs.some(s => onSeg(p, s))))
+			return false;
+	}
+	return true;
+}
+
+function onSeg([x, y]: Point, [[x1, y1], [x2, y2]]: [Point, Point]): boolean {
+	const cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
+	return Math.abs(cross) < 1e-6
+		&& x >= Math.min(x1, x2) - 1e-6 && x <= Math.max(x1, x2) + 1e-6
+		&& y >= Math.min(y1, y2) - 1e-6 && y <= Math.max(y1, y2) + 1e-6;
 }
 
 async function readFlagKinds(): Promise<Map<string | undefined, FlagKind>> {
@@ -816,6 +1098,44 @@ function placedPartMatches(netlist: NetlistJson, ref: string, lcsc: string, nets
 		&& Object.entries(nets).every(([number, net]) => part.pinInfoMap?.[number]?.net === net);
 }
 
+export function netMismatches(netlist: NetlistJson, parts: Array<{ ref: string; lcsc: string; nets: Record<string, string> }>): string[] {
+	const wanted = new Set(parts.flatMap(p => Object.values(p.nets)));
+	const problems: string[] = [];
+	const merged = new Map<string, Set<string>>();
+	for (const { ref, lcsc, nets } of parts) {
+		const part = partIn(netlist, ref);
+		if (!part) {
+			problems.push(`${ref}（${lcsc}）不在网表里`);
+			continue;
+		}
+		if (part.props['Supplier Part'] !== lcsc)
+			problems.push(`${ref} 的料号是 ${part.props['Supplier Part'] ?? '空'}，要的是 ${lcsc}`);
+		for (const [number, net] of Object.entries(nets)) {
+			const got = part.pinInfoMap?.[number]?.net;
+			if (got === net)
+				continue;
+			if (got && wanted.has(got) && got !== net) {
+				const key = [net, got].sort().join(' 和 ');
+				merged.set(key, (merged.get(key) ?? new Set()).add(`${ref}.${number}`));
+			}
+			else {
+				problems.push(`${ref} 的 ${number} 脚要接 ${net}，实际是 ${got || '悬空'}`);
+			}
+		}
+	}
+	for (const [pair, pins] of merged)
+		problems.push(`${pair} 被连成了同一个网络（涉及 ${[...pins].join('、')}）：可能是导线碰到了别的脚或导线，或者同名脚被自动连上了`);
+	return problems;
+}
+
+export function commonDrift(points: Point[]): Point | undefined {
+	const off = points.map(([x, y]): Point => [x - snapSchematic(x), y - snapSchematic(y)]);
+	const first = off[0];
+	if (!first || Math.hypot(...first) < 1e-6)
+		return undefined;
+	return off.every(o => Math.abs(o[0] - first[0]) < 1e-6 && Math.abs(o[1] - first[1]) < 1e-6) ? first : undefined;
+}
+
 function checkGrid(pins: ISCH_PrimitiveComponentPin[], nets: Record<string, string>, lcsc: string): void {
 	const offGrid = pins.filter(pin => Object.hasOwn(nets, pin.getState_PinNumber())
 		&& [pin.getState_X(), pin.getState_Y()].some(coord => Math.abs(coord - snapSchematic(coord)) > 1e-6));
@@ -824,11 +1144,20 @@ function checkGrid(pins: ISCH_PrimitiveComponentPin[], nets: Record<string, stri
 }
 
 async function nextDesignator(placeholder: string | undefined): Promise<string> {
-	const prefix = (placeholder ?? 'U').replace(/[^A-Z]/gi, '') || 'U';
-	const others = await readPinNets().catch(() => []);
-	const used = [...(await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, true)).map(c => c.getState_Designator()), ...others.map(p => p.ref)]
-		.map(ref => ref?.match(new RegExp(`^${prefix}(\\d+)$`))?.[1])
-		.filter(Boolean)
-		.map(Number);
-	return `${prefix}${Math.max(0, ...used) + 1}`;
+	return (await designatorsFrom())(placeholder);
+}
+
+async function designatorsFrom(elsewhere?: string[]): Promise<(placeholder: string | undefined) => string> {
+	const others = elsewhere ?? (await readPinNets().catch(() => [])).map(p => p.ref);
+	const last = new Map<string, number>();
+	for (const ref of [...(await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, true)).map(c => c.getState_Designator()), ...others]) {
+		const [, prefix, n] = /^([A-Z]+)(\d+)$/i.exec(ref ?? '') ?? [];
+		if (prefix)
+			last.set(prefix, Math.max(last.get(prefix) ?? 0, Number(n)));
+	}
+	return (placeholder) => {
+		const prefix = (placeholder ?? 'U').replace(/[^A-Z]/gi, '') || 'U';
+		last.set(prefix, (last.get(prefix) ?? 0) + 1);
+		return `${prefix}${last.get(prefix)}`;
+	};
 }

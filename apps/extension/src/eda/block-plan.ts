@@ -49,6 +49,7 @@ export const POWER_NET = /^(?:\+?\d+(?:\.\d+)?V\d*(?:_\w+)?|[+-]\d+V\w*|(?:VCC|V
 const STUB = 20;
 /** 两脚件引脚外留的一小段 */
 const LEAD = 10;
+const DETOUR = 40;
 /** 器件外形之间至少留的空 */
 const GAP = 10;
 const CHAR = 5;
@@ -101,7 +102,7 @@ function ahead(base: Point, rotation: number, from: number, to: number, half: nu
 
 interface Terminal { segs: Array<[Point, Point]>; flag?: PlannedFlag; label?: PlannedLabel; reserve: Rect }
 
-function terminal(pin: PinInfo, net: string, kind: FlagKind | 'label', siblings: PinInfo[], length = STUB): Terminal {
+function terminal(pin: PinInfo, net: string, kind: FlagKind | 'label', siblings: PinInfo[], length = STUB, connector = false): Terminal {
 	const at: Point = [pin.x, pin.y];
 	const r = norm(pin.rotation);
 	const base = step(at, r, length);
@@ -111,25 +112,31 @@ function terminal(pin: PinInfo, net: string, kind: FlagKind | 'label', siblings:
 	const crowded = (dy: number) => others.some(q => Math.abs(q.x - pin.x) <= STUB && Math.sign(q.y - pin.y) === Math.sign(dy) && Math.abs(q.y - pin.y) <= Math.abs(dy));
 	const tight = others.some(q => Math.abs(q.x - pin.x) <= 15 && Math.abs(q.y - pin.y) <= STUB);
 	const segs: Array<[Point, Point]> = [[at, base]];
+	const tall = step(at, r, length + 15);
+	const upright = (): Terminal => tight
+		? { segs: [[at, tall]], label: { net, at: tall, direction: r }, reserve: ahead(tall, r, GRID, text, GRID) }
+		: { segs, label: { net, at: base, direction: r }, reserve: ahead(base, r, GRID, text, GRID) };
 	if (kind === 'label')
-		return { segs, label: { net, at: base, direction: r }, reserve: ahead(base, r, GRID, text, GRID) };
+		return horizontal ? { segs, label: { net, at: base, direction: r }, reserve: ahead(base, r, GRID, text, GRID) } : upright();
 	if (kind === 'Power') {
 		const half = tight ? GRID : Math.max(10, text / 2);
 		if (r === 90 || (horizontal && !crowded(STUB + 10)))
 			return { segs, flag: { net, kind, at: base, rotation: 0 }, reserve: [base[0] - half, base[1] + GRID, base[0] + half, base[1] + 25] };
-		if (r === 270)
-			return { segs, flag: { net, kind, at: base, rotation: 180 }, reserve: [base[0] - half, base[1] - 25, base[0] + half, base[1] - GRID] };
-		return { segs, flag: { net, kind, at: base, rotation: norm(r + 270) }, reserve: ahead(base, r, GRID, 15 + text, GRID) };
+		return horizontal ? { segs, label: { net, at: base, direction: r }, reserve: ahead(base, r, GRID, text, GRID) } : upright();
 	}
 	if (horizontal && !crowded(-(STUB + 10))) {
 		const drop: Point = [base[0], base[1] - STUB];
 		return { segs: [...segs, [base, drop]], flag: { net, kind, at: drop, rotation: 0 }, reserve: [drop[0] - 10, drop[1] - 15, drop[0] + 10, drop[1] - GRID] };
 	}
+	if (horizontal) {
+		const near = connector ? base : step(at, r, Math.min(length, LEAD));
+		return { segs: [[at, near]], label: { net, at: near, direction: r }, reserve: ahead(near, r, GRID, text, GRID) };
+	}
 	const half = tight ? GRID : 10;
 	if (r === 270)
 		return { segs, flag: { net, kind, at: base, rotation: 0 }, reserve: [base[0] - half, base[1] - 15, base[0] + half, base[1] - GRID] };
 	if (r === 90)
-		return { segs, flag: { net, kind, at: base, rotation: 180 }, reserve: [base[0] - half, base[1] + GRID, base[0] + half, base[1] + 15] };
+		return upright();
 	return { segs, flag: { net, kind, at: base, rotation: norm(r + 90) }, reserve: ahead(base, r, GRID, 15, GRID) };
 }
 
@@ -171,6 +178,50 @@ function move(l: Laid, dx: number, dy: number): void {
 	l.labels = l.labels.map(f => ({ ...f, at: p(f.at) }));
 	l.reserves = l.reserves.map(r => ({ ...r, rect: shift(r.rect, dx, dy) }));
 	l.items = l.items.map(it => ({ ...it, rect: shift(it.rect, dx, dy) }));
+}
+
+function cutAtJoints(lines: Array<[Point, Point]>): Array<[Point, Point]> {
+	const inside = ([x, y]: Point, [[ax, ay], [bx, by]]: [Point, Point]) =>
+		ax === bx ? x === ax && y > Math.min(ay, by) && y < Math.max(ay, by) : y === ay && x > Math.min(ax, bx) && x < Math.max(ax, bx);
+	const out = new Map<string, [Point, Point]>();
+	for (const line of lines) {
+		const [a, b] = line;
+		const upright = a[0] === b[0];
+		const cuts = lines.flatMap((other): Point[] => {
+			// 垂直相交的那一点，或者对方的线头
+			const cross: Point = upright ? [a[0], other[0][1]] : [other[0][0], a[1]];
+			const meets = (other[0][0] === other[1][0]) !== upright && (inside(cross, other) || other.some(p => p[0] === cross[0] && p[1] === cross[1]));
+			return [...other, ...meets ? [cross] : []].filter(p => inside(p, line));
+		});
+		const along = upright ? 1 : 0;
+		const stops = [a, ...cuts.sort((p, q) => (p[along] - q[along]) * Math.sign(b[along] - a[along])), b];
+		for (let i = 1; i < stops.length; i++) {
+			const [p, q] = [stops[i - 1]!, stops[i]!];
+			const key = [String(p), String(q)].sort().join(' ');
+			if (String(p) !== String(q) && !out.has(key))
+				out.set(key, [p, q]);
+		}
+	}
+	return [...out.values()];
+}
+
+export function splitCrosses(lines: Array<[Point, Point]>): Array<Array<[Point, Point]>> {
+	const straight = lines.every(([a, b]) => a[0] === b[0] || a[1] === b[1]);
+	const pieces = straight ? cutAtJoints(lines) : lines;
+	const ends = new Map<string, number>();
+	const main: Array<[Point, Point]> = [];
+	const later: Array<Array<[Point, Point]>> = [];
+	for (const line of pieces) {
+		const keys = line.map(String);
+		if (keys.some(k => (ends.get(k) ?? 0) >= 3)) {
+			later.push([line]);
+			continue;
+		}
+		keys.forEach(k => ends.set(k, (ends.get(k) ?? 0) + 1));
+		main.push(line);
+	}
+	// 没有十字就照原样画，不多切
+	return later.length ? [main, ...later] : [lines];
 }
 
 export function planBlock(input: PlanInput): BlockPlan {
@@ -442,7 +493,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 			l.items.push({ rect: box([a, b], 2), kind: 'wire' });
 		};
 		const attach = (p: PinInfo, kind: FlagKind | 'label', withLead: boolean) => {
-			const t = terminal(p, netOf(p)!, kind, pins);
+			const t = terminal(p, netOf(p)!, kind, pins, STUB, !!parts[i]!.connector);
 			for (const [n, [a, b]] of t.segs.entries()) {
 				if (withLead || n)
 					seg(p, a, b);
@@ -905,24 +956,55 @@ export function planBlock(input: PlanInput): BlockPlan {
 			return undefined;
 		};
 
-		const fallback = (id: number, piece: { pins: PinEntry[] }) => {
+		const choose = (id: number, piece: { pins: PinEntry[] }) => {
 			const net = netOf.get(id)!;
 			const kind = kindOf(net) ?? 'label';
 			const wired = new Set((segsOf.get(id) ?? []).flatMap(([a, b]) => walk(a, b)));
 			const clean = (t: Terminal) => t.segs.every(([a, b]) => walk(a, b).every(n => n >= 0 && !foreign(pinAt[n]!, id) && !foreign(vertex[n]!, id) && !foreign(hs[n]!, id) && !foreign(vs[n]!, id) && (!body[n] || ray[n] === id || wired.has(n))));
+			const roomy = (t: Terminal) => {
+				let free = true;
+				fill(t.reserve, (n) => {
+					if (body[n] || foreign(pinAt[n]!, id) || foreign(vertex[n]!, id) || foreign(hs[n]!, id) || foreign(vs[n]!, id) || foreign(reserved[n]!, id))
+						free = false;
+				});
+				return free;
+			};
 			const options = [...piece.pins].sort((a, b) => Number(wired.has(a.n)) - Number(wired.has(b.n)));
-			const tries = options.flatMap(p => [STUB, LEAD, STUB + LEAD, STUB * 2].map(length => ({ p, t: terminal(p.pin, net, kind, all[p.part]!.placed.pins, length) })));
-			const pick = tries.find(o => clean(o.t)) ?? tries[0]!;
+			const tries = options.flatMap(p => [STUB, LEAD, STUB + LEAD, STUB * 2, STUB * 3].map(length => ({ p, t: terminal(p.pin, net, kind, all[p.part]!.placed.pins, length, !!parts[p.part]!.connector) })));
+			const best = tries.find(o => clean(o.t) && roomy(o.t));
+			return { pick: best ?? tries.find(o => clean(o.t)) ?? tries[0]!, fits: !!best, wired };
+		};
+
+		const fallback = (id: number, piece: { pins: PinEntry[] }, quiet = false) => {
+			const net = netOf.get(id)!;
+			const kind = kindOf(net) ?? 'label';
+			const { pick, wired } = choose(id, piece);
 			for (const [n, [a, b]] of pick.t.segs.entries()) {
-				if (n || !wired.has(pick.p.n))
+				if (n || !walk(a, b).every(k => wired.has(k)))
 					addSegment(id, a, b);
 			}
+			const end = pick.t.label?.at ?? pick.t.flag?.at;
+			if (end)
+				split(id, end);
 			fill(pick.t.reserve, n => mark(reserved, n, id));
 			if (pick.t.flag)
 				flags.push(pick.t.flag);
 			if (pick.t.label)
 				labels.push(pick.t.label);
-			warnings.push(`${net} 有一段在块内没走通，改挂${kind === 'label' ? '网络标签' : '电源/地符号'}`);
+			if (!quiet)
+				warnings.push(`${net} 有一段在块内没走通，改挂${kind === 'label' ? '网络标签' : '电源/地符号'}`);
+		};
+
+		const detour = (id: number, path: number[], corners: Point[]): boolean => {
+			const a = corners[0]!;
+			const b = corners.at(-1)!;
+			const direct = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]);
+			let length = 0;
+			for (let k = 1; k < corners.length; k++)
+				length += Math.abs(corners[k]![0] - corners[k - 1]![0]) + Math.abs(corners[k]![1] - corners[k - 1]![1]);
+			const crosses = path.some((n, k) => k > 0 && k < path.length - 1 && (foreign(hs[n]!, id) || foreign(vs[n]!, id)));
+			const bends = corners.length - 2;
+			return length > direct * 1.5 + DETOUR || bends >= 5 || (crosses && bends >= 3);
 		};
 
 		// 先连跨度小的簇，长的再绕开它们
@@ -932,6 +1014,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 			return b[2] - b[0] + b[3] - b[1];
 		};
 		const clusters = [...pinsOf.keys()].sort((a, b) => span(a) - span(b));
+		const relabelled = new Set<number>();
 		for (const id of clusters) {
 			const bits = pieces(id);
 			if (bits.length < 2)
@@ -944,6 +1027,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 				?? bits[0]!;
 			const tree = new Set(start.nodes);
 			const treePins = new Map(start.pins.map(p => [p.n, p.dir]));
+			const treeEntries = [...start.pins];
 			let rest = bits.filter(p => p !== start);
 			while (rest.length) {
 				const distance = (p: { pins: PinEntry[] }) => {
@@ -961,8 +1045,13 @@ export function planBlock(input: PlanInput): BlockPlan {
 				const piece = rest.reduce((a, b) => distance(b) < distance(a) ? b : a);
 				rest = rest.filter(p => p !== piece);
 				const path = search(id, piece, tree, treePins);
+				const net = netOf.get(id)!;
+				const marked = kindOf(net) ? flags.some(f => f.net === net) : labels.some(l => l.net === net);
 				if (!path) {
-					fallback(id, piece);
+					fallback(id, piece, relabelled.has(id));
+					// 主干那头也要挂，只挂一头等于没接
+					if (!marked)
+						fallback(id, { pins: [...treeEntries] }, true);
 					continue;
 				}
 				const corners = path.filter((n, k) => {
@@ -973,6 +1062,13 @@ export function planBlock(input: PlanInput): BlockPlan {
 					const c = point(path[k + 1]!);
 					return (a[0] === b[0]) !== (b[0] === c[0]);
 				}).map(point);
+				if (detour(id, path, corners) && choose(id, piece).fits && (marked || choose(id, { pins: [...treeEntries] }).fits)) {
+					fallback(id, piece, true);
+					relabelled.add(id);
+					if (!marked)
+						fallback(id, { pins: [...treeEntries] }, true);
+					continue;
+				}
 				split(id, corners[0]!);
 				split(id, corners.at(-1)!);
 				for (let k = 1; k < corners.length; k++)
@@ -983,6 +1079,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 					tree.add(n);
 				for (const p of piece.pins)
 					treePins.set(p.n, p.dir);
+				treeEntries.push(...piece.pins);
 			}
 		}
 
@@ -1010,6 +1107,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 		const bounds = box([
 			...items.flatMap(t => [[t.rect[0], t.rect[1]], [t.rect[2], t.rect[3]]] as Point[]),
 			...wires.flatMap(wire => wire.lines.flat()),
+			...[...labels.map(l => ahead(l.at, l.direction, 0, labelLength(l.net, GRID, CHAR), 5)), ...flags.map(flagRect)].flatMap(r => [[r[0], r[1]], [r[2], r[3]]] as Point[]),
 		]);
 		return { parts: placed, wires, flags, labels, bounds, warnings };
 	}
@@ -1110,6 +1208,34 @@ export function conflicts(plan: BlockPlan, nets: Array<Record<string, string>>):
 	return [...out];
 }
 
+export function loose(plan: BlockPlan, nets: Array<Record<string, string>>): string[] {
+	const up = new Map<string, string>();
+	const root = (k: string): string => {
+		let r = k;
+		while (up.has(r) && up.get(r) !== r)
+			r = up.get(r)!;
+		return r;
+	};
+	for (const w of plan.wires) {
+		for (const [a, b] of w.lines)
+			up.set(root(String(b)), root(String(a)));
+	}
+	const marked = new Set([...plan.flags, ...plan.labels].map(m => `${m.net}@${root(String(m.at))}`));
+	const groups = new Map<string, Map<string, string[]>>();
+	for (const [i, part] of plan.parts.entries()) {
+		for (const pin of part.pins) {
+			const net = nets[i]?.[pin.number];
+			if (!net)
+				continue;
+			const byRoot = groups.get(net) ?? new Map<string, string[]>();
+			const r = root(String([pin.x, pin.y]));
+			byRoot.set(r, [...byRoot.get(r) ?? [], `器件 ${i + 1} 的 ${pin.number} 脚`]);
+			groups.set(net, byRoot);
+		}
+	}
+	return [...groups].flatMap(([net, byRoot]) => byRoot.size < 2 ? [] : [...byRoot].filter(([r]) => !marked.has(`${net}@${r}`)).map(([, pins]) => `${pins.join('、')} 没接到 ${net}`));
+}
+
 export function nextSlot(size: Point, frames: Rect[], area: Rect, blocked: Rect[], gap = GROUP_GAP): Point | undefined {
 	const spots: Point[] = [[area[0], area[3]]];
 	for (const f of frames)
@@ -1123,4 +1249,36 @@ export function nextSlot(size: Point, frames: Rect[], area: Rect, blocked: Rect[
 		.map(([x, y]) => [snap(x), snap(y)] as Point)
 		.sort((a, b) => (b[1] - a[1]) || (a[0] - b[0]))
 		.find(fits);
+}
+
+export function crowding(plan: BlockPlan): string[] {
+	const marks = [
+		...plan.labels.map(l => ({ what: `标签 ${l.net}`, rect: ahead(l.at, l.direction, 2, labelLength(l.net, GRID, CHAR), 3) })),
+		...plan.flags.map(f => ({ what: `${f.kind === 'Power' ? '电源' : '地'}符号 ${f.net}`, rect: flagRect(f) })),
+	];
+	const out: string[] = [];
+	const open = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+	for (const [i, m] of marks.entries()) {
+		for (const [k, part] of plan.parts.entries()) {
+			if (open(m.rect, part.body))
+				out.push(`${m.what} 压在器件 ${k} 上`);
+			if (part.pins.some(p => p.x > m.rect[0] && p.x < m.rect[2] && p.y > m.rect[1] && p.y < m.rect[3]))
+				out.push(`${m.what} 压在器件 ${k} 的脚上`);
+		}
+		for (const w of plan.wires) {
+			if (w.lines.some(([a, b]) => open(m.rect, [Math.min(a[0], b[0]) - 0.5, Math.min(a[1], b[1]) - 0.5, Math.max(a[0], b[0]) + 0.5, Math.max(a[1], b[1]) + 0.5])))
+				out.push(`${m.what} 压在 ${w.net} 的线上`);
+		}
+		for (const other of marks.slice(i + 1)) {
+			if (open(m.rect, other.rect))
+				out.push(`${m.what} 和${other.what} 叠在一起`);
+		}
+	}
+	return [...new Set(out)];
+}
+
+function flagRect(f: PlannedFlag): Rect {
+	const [x, y] = f.at;
+	const r = norm(f.rotation + (f.kind === 'Power' ? 0 : 180));
+	return r === 0 ? [x - 8, y + 2, x + 8, y + 12] : r === 180 ? [x - 8, y - 12, x + 8, y - 2] : r === 90 ? [x - 12, y - 8, x - 2, y + 8] : [x + 2, y - 8, x + 12, y + 8];
 }
