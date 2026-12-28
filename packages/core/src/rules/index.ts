@@ -33,6 +33,7 @@ import pwr005 from './pwr-005-ldo-heat';
 import pwr006 from './pwr-006-output-current';
 import usb001 from './usb-001-typec-cc';
 import usb002 from './usb-002-dp-pullup';
+import usb003 from './usb-003-stm32-boot0';
 import xtal001 from './xtal-001-load-caps';
 
 /** 内置规则，顺序即报告中的默认顺序 */
@@ -53,6 +54,7 @@ export const builtinRules: AnyRule[] = [
 	xtal001,
 	usb001,
 	usb002,
+	usb003,
 	esd001,
 	can001,
 	mos001,

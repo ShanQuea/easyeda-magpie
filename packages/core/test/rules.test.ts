@@ -79,6 +79,11 @@ describe('pWR-003 电源脚没有供电', () => {
 		expect(run('PWR-003', make().build(), config)).toEqual([]);
 		expect(run('PWR-003', make().ic('U2', { VDD: 'BYPASS', GND: 'GND' }).build(), config)).toHaveLength(1);
 	});
+	it('电机驱动芯片自己稳出来的 AVDD 只接电容是对的，别的芯片照查', () => {
+		const board = (mpn: string) => new SnapshotBuilder().ic('U4', { VM: 'VM', AVDD: 'AVDD', GND: 'GND' }, { mpn }).c('C25', '1uF', 'AVDD', 'GND').part('connector', 'J1', ['VM', 'GND']).build();
+		expect(run('PWR-003', board('DRV8316CTRGFR'))).toEqual([]);
+		expect(run('PWR-003', board('ADS1115IDGSR'))).toHaveLength(1);
+	});
 });
 
 describe('nET-001 近似网络名', () => {
@@ -513,6 +518,24 @@ describe('uSB-002 全速 D+ 上拉', () => {
 
 	it('内部有上拉的芯片不查', () => {
 		expect(run('USB-002', board('STM32F072CBT6').build())).toEqual([]);
+	});
+});
+
+describe('uSB-003 STM32 从 USB 烧程序', () => {
+	const board = (mpn = 'STM32G431C8T6') => new SnapshotBuilder()
+		.add2('connector', 'J1', [['DP1', 'USB_DP'], ['GND', 'GND']])
+		.ic('U1', { 'PA12': 'USB_DP', 'PB8-BOOT0': 'BOOT0', 'VDD': '+3V3', 'GND': 'GND' }, { mpn })
+		.r('R1', '10k', 'BOOT0', 'GND');
+
+	it('bOOT0 只有下拉，新板子烧不进去', () => {
+		expect(run('USB-003', board().build())).toMatchObject([{ refs: ['U1', 'J1'], nets: ['BOOT0'] }]);
+	});
+
+	it('留了按键就行；空片自己会进下载模式的系列、USB 没接到插座的不查', () => {
+		expect(run('USB-003', board().add2('switch', 'SW1', [['1', 'BOOT0'], ['2', '+3V3']]).build())).toEqual([]);
+		expect(run('USB-003', board('STM32G0B1CBT6').build())).toEqual([]);
+		const inside = new SnapshotBuilder().ic('U1', { 'PA12': 'USB_DP', 'PB8-BOOT0': 'BOOT0', 'VDD': '+3V3' }, { mpn: 'STM32G431C8T6' }).r('R1', '10k', 'BOOT0', 'GND');
+		expect(run('USB-003', inside.build())).toEqual([]);
 	});
 });
 

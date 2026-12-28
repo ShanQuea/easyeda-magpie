@@ -29,6 +29,42 @@ export function routingBoardKey(board: Board): string {
 	]);
 }
 
+const SAME_PLACE = 0.005;
+
+function close(a: unknown, b: unknown): boolean {
+	if (typeof a === 'number' && typeof b === 'number')
+		return Math.abs(a - b) <= SAME_PLACE;
+	if (!a || !b || typeof a !== 'object' || typeof b !== 'object')
+		return a === b;
+	if (Array.isArray(a) !== Array.isArray(b))
+		return false;
+	const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+	const keys = Object.keys(x);
+	return keys.length === Object.keys(y).length && keys.every(key => Object.hasOwn(y, key) && close(x[key], y[key]));
+}
+
+export function routingBoardChanges(before: string, after: string): string[] {
+	const names = ['outline', 'copper layers', 'layer ids', 'rules', 'parts', 'tracks', 'vias', 'pours'];
+	const [a, b] = [before, after].map(key => JSON.parse(key) as unknown[]) as [unknown[], unknown[]];
+	const exact = new Set(['copper layers', 'layer ids', 'rules']);
+	return names.flatMap((name, i) => {
+		if (!exact.has(name) && close(a[i], b[i]))
+			return [];
+		if (JSON.stringify(a[i]) === JSON.stringify(b[i]))
+			return [];
+		if (!Array.isArray(a[i]) || !Array.isArray(b[i]))
+			return [name];
+		const [was, now] = [a[i], b[i]].map(list => (list as unknown[]).map(item => JSON.stringify(item))) as [string[], string[]];
+		const [wasSet, nowSet] = [new Set(was), new Set(now)];
+		const gone = was.filter(item => !nowSet.has(item));
+		const added = now.filter(item => !wasSet.has(item));
+		if (!gone.length && !added.length)
+			return [`${name} (same items, different order)`];
+		const refs = name === 'parts' ? [...new Set([...gone, ...added].map(item => (JSON.parse(item) as { ref: string }).ref))].slice(0, 6) : [];
+		return [`${name} (${was.length} → ${now.length}, ${Math.max(gone.length, added.length)} differ${refs.length ? `: ${refs.join(', ')}` : ''})`];
+	});
+}
+
 const rounded = (value: number) => Number(value.toFixed(2));
 
 export function routingPinches(board: Board, task: RouteTask, plan: RoutingPlan, out: RouteOutput) {
@@ -62,6 +98,25 @@ export function routingPinches(board: Board, task: RouteTask, plan: RoutingPlan,
 			...nearby && { nearby: { net: nearby.obstacle.net, type: nearby.obstacle.what, ...nearby.obstacle.ref && { pin: `${nearby.obstacle.ref}.${nearby.obstacle.pad}` } } },
 		};
 	});
+}
+
+/** 点到线段多远 */
+export function segmentDistance(x: number, y: number, t: { x1: number; y1: number; x2: number; y2: number }): number {
+	const [dx, dy] = [t.x2 - t.x1, t.y2 - t.y1];
+	const k = Math.max(0, Math.min(1, ((x - t.x1) * dx + (y - t.y1) * dy) / (dx * dx + dy * dy || 1)));
+	return Math.hypot(x - t.x1 - k * dx, y - t.y1 - k * dy);
+}
+
+export function staleCopper(board: Board, nets: string[], fresh: { tracks: Board['tracks']; vias: Board['vias'] }, clearance: number): string[] {
+	const old = copperOf({ ...board, components: [], tracks: board.tracks.filter(t => t.net && nets.includes(t.net)), vias: board.vias.filter(v => v.net && nets.includes(v.net)) });
+	const drawn = copperOf({ ...board, components: [], tracks: fresh.tracks, vias: fresh.vias });
+	const share = (a: string[] | 'all', b: string[] | 'all') => a === 'all' || b === 'all' || a.some(layer => b.includes(layer));
+	const hit = new Set<string>();
+	for (const a of old) {
+		if (!hit.has(a.net) && drawn.some(b => b.net !== a.net && share(a.layers, b.layers) && boxGap(a.box, b.box) < clearance && gap(a.shape, b.shape).d < clearance - 1e-3))
+			hit.add(a.net);
+	}
+	return [...hit];
 }
 
 export function routingBottlenecks(board: Board, affected: string[], replaced: string[], clearance: number) {

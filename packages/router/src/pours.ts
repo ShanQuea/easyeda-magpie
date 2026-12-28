@@ -1,6 +1,7 @@
 import type { Copper } from '@jlc-magpie/core';
 import type { Board, BoardPad, CopperLayer } from '@jlc-magpie/model';
 import { boxGap, copperOf, gap, sharedLayers } from '@jlc-magpie/core';
+import { GAP_SPARE, withLoosePads } from './check';
 
 type Pt = [number, number];
 type Rings = Pt[][];
@@ -43,7 +44,7 @@ export function pourConnectivity(board: Board, net: string, includeMainFills = f
 		return undefined;
 	const nodes: Array<{ kind: 'fill'; layer: CopperLayer; rings: Rings; area: number }
 		| { kind: 'spoke'; layer: CopperLayer; s: { x1: number; y1: number; x2: number; y2: number; width: number } }
-		| { kind: 'pad'; pad: BoardPad; id: string }
+		| { kind: 'pad'; pad: BoardPad; id: string; real: RealPad }
 		| { kind: 'via'; x: number; y: number; r: number }
 		| { kind: 'track'; layer: CopperLayer; t: Board['tracks'][number] }> = [];
 	for (const p of pours) {
@@ -55,7 +56,7 @@ export function pourConnectivity(board: Board, net: string, includeMainFills = f
 	for (const c of board.components) {
 		for (const pad of c.pads) {
 			if (pad.net === net)
-				nodes.push({ kind: 'pad', pad, id: `${c.ref}.${pad.number}` });
+				nodes.push({ kind: 'pad', pad, id: `${c.ref}.${pad.number}`, real: realPad(pad, c.angle) });
 		}
 	}
 	for (const v of board.vias.filter(v => v.net === net))
@@ -74,8 +75,11 @@ export function pourConnectivity(board: Board, net: string, includeMainFills = f
 		if (n.kind === 'via')
 			return [[n.x, n.y, n.r]];
 		if (n.kind === 'pad') {
-			const { x, y, width: w, height: h } = n.pad;
-			return [[x, y, 0], ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => [x + sx! * (w / 2 - EPS), y + sy! * (h / 2 - EPS), 0] as [number, number, number])];
+			const { x, y, w, h, cos, sin } = n.real;
+			return [[x, y, 0], ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+				const [a, b] = [sx! * (w / 2 - EPS), sy! * (h / 2 - EPS)];
+				return [x + a * cos - b * sin, y + a * sin + b * cos, 0] as [number, number, number];
+			})];
 		}
 		return [];
 	};
@@ -88,7 +92,7 @@ export function pourConnectivity(board: Board, net: string, includeMainFills = f
 			return false;
 		if (a.kind === 'fill' || b.kind === 'fill') {
 			const [f, o] = (a.kind === 'fill' ? [a, b] : [b, a]) as [Extract<typeof nodes[number], { kind: 'fill' }>, typeof nodes[number]];
-			if (o.kind === 'pad' && f.rings[0]!.some(([x, y]) => inPad(o.pad, x, y, EPS)))
+			if (o.kind === 'pad' && f.rings[0]!.some(([x, y]) => inPad(o.real, x, y, EPS)))
 				return true;
 			return points(o).some(([x, y, r]) => inRings(f.rings, x, y) || nearRings(f.rings, x, y, r + EPS));
 		}
@@ -96,7 +100,7 @@ export function pourConnectivity(board: Board, net: string, includeMainFills = f
 			const [p, o] = (a.kind === 'pad' ? [a, b] : [b, a]) as [Extract<typeof nodes[number], { kind: 'pad' }>, typeof nodes[number]];
 			if (o.kind === 'pad')
 				return false;
-			return points(o).some(([x, y, r]) => inPad(p.pad, x, y, r + EPS)) || (o.kind === 'track' && segDist(p.pad.x, p.pad.y, o.t) <= o.t.width / 2);
+			return points(o).some(([x, y, r]) => inPad(p.real, x, y, r + EPS)) || (o.kind === 'track' && segDist(p.pad.x, p.pad.y, o.t) <= o.t.width / 2);
 		}
 		return points(a).some(([x, y, r]) => points(b).some(([u, v, s]) => Math.hypot(x - u, y - v) <= r + s + EPS))
 			|| (b.kind === 'track' && points(a).some(([x, y, r]) => segDist(x, y, b.t) <= r + b.t.width / 2 + EPS))
@@ -148,7 +152,8 @@ export function sameLayerGroundBridges(board: Board, net: string, width: number,
 				pads.set(`${component.ref}.${pad.number}`, { pad, ref: component.ref });
 		}
 	}
-	const existingCopper = copperOf(board);
+	// 没接网络的空脚也是铜，不能压过去
+	const existingCopper = copperOf(withLoosePads(board));
 	const bridges: SameLayerGroundBridge[] = [];
 	const before = check.cut.reduce((sum, group) => sum + group.pads.length, 0);
 	for (const group of check.cut) {
@@ -205,7 +210,8 @@ function closestRingPoints(rings: Rings, x: number, y: number): Pt[] {
 	return out;
 }
 
-function sameLayerBridgeClear(board: Board, track: Board['tracks'][number], copper: Copper[], clearance: number): boolean {
+function sameLayerBridgeClear(board: Board, track: Board['tracks'][number], copper: Copper[], rule: number): boolean {
+	const clearance = rule + 2 * GAP_SPARE;
 	const shape = { kind: 'capsule' as const, x1: track.x1, y1: track.y1, x2: track.x2, y2: track.y2, r: track.width / 2 };
 	const box: Copper['box'] = [
 		Math.min(track.x1, track.x2) - shape.r,
@@ -332,8 +338,39 @@ function nearRings(rings: Rings, x: number, y: number, d: number): boolean {
 	return false;
 }
 
-function inPad(p: BoardPad, x: number, y: number, grow: number): boolean {
-	return Math.abs(x - p.x) <= p.width / 2 + grow && Math.abs(y - p.y) <= p.height / 2 + grow;
+/** 焊盘真实的长宽和朝向 */
+export interface RealPad {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	cos: number;
+	sin: number;
+}
+
+export function realPad(pad: BoardPad, angle: number): RealPad {
+	const turn = ((angle % 90) + 90) % 90;
+	if (turn < 0.5 || turn > 89.5)
+		return { x: pad.x, y: pad.y, w: pad.width, h: pad.height, cos: 1, sin: 0 };
+	if (pad.polygon?.length === 4) {
+		const [a, b, c] = pad.polygon as [Pt, Pt, Pt];
+		const [w, h] = [Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1])];
+		if (w > 0 && h > 0 && Math.abs((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) < 1e-3 * w * h)
+			return { x: pad.x, y: pad.y, w, h, cos: (b[0] - a[0]) / w, sin: (b[1] - a[1]) / w };
+	}
+	const cos = Math.cos(turn * Math.PI / 180);
+	const sin = Math.sin(turn * Math.PI / 180);
+	const det = cos * cos - sin * sin;
+	const w = (pad.width * cos - pad.height * sin) / det;
+	const h = (pad.height * cos - pad.width * sin) / det;
+	const square = Math.min(pad.width, pad.height) / (cos + sin);
+	const solved = Math.abs(det) > 0.2 && w > 0 && h > 0;
+	return { x: pad.x, y: pad.y, w: solved ? w : square, h: solved ? h : square, cos, sin };
+}
+
+export function inPad(p: RealPad, x: number, y: number, grow: number): boolean {
+	const [dx, dy] = [x - p.x, y - p.y];
+	return Math.abs(dx * p.cos + dy * p.sin) <= p.w / 2 + grow && Math.abs(dy * p.cos - dx * p.sin) <= p.h / 2 + grow;
 }
 
 function segDist(px: number, py: number, t: { x1: number; y1: number; x2: number; y2: number }): number {

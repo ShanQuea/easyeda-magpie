@@ -6,6 +6,7 @@ import { defineRule } from '../engine/types';
 import { isSupplyPin, listRefs } from './util';
 
 const SERIES = new Set(['resistor', 'inductor', 'ferrite', 'diode', 'fuse', 'transistor']);
+const OWN_REGULATOR = { chip: /^DRV8/i, pin: /^(?:AVDD|DVDD|V3P3(?:OUT)?|VINT|VREG)$/i };
 const SOURCE_KINDS = new Set(['connector', 'other', 'switch']);
 
 export default defineRule({
@@ -60,6 +61,8 @@ export default defineRule({
 				report({ message: 'floating', severity: 'warning', confidence: 'heuristic', refs: [c.ref], params: { ref: c.ref, pins: listRefs([...new Set(open.map(p => p.name))]) } });
 			for (const pin of c.pins) {
 				if (!pin.net || topo.isGround(pin.net) || !isConsumerSupply(pin))
+					continue;
+				if (OWN_REGULATOR.chip.test(c.mpn ?? '') && OWN_REGULATOR.pin.test(pin.name))
 					continue;
 				if (c.lcsc && bypass.has(`${c.lcsc}.${pin.number}`) && isLocalBypass(c, pin, topo))
 					continue;
