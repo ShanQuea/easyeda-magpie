@@ -1,6 +1,8 @@
 import type { AnalysisContext } from './engine/types';
+import { widthForCurrent } from './analyses/stackup';
 import { designConstraints } from './constraints';
 import { pinRoleOf } from './engine/config';
+import { isSupplyPin } from './rules/util';
 
 export type NetClass = 'diff-pair' | 'switch-node' | 'high-current' | 'clock' | 'analog' | 'power' | 'signal' | 'ground';
 
@@ -32,6 +34,7 @@ export interface PlanOverride {
 	class?: NetClass;
 	width?: number;
 	minWidth?: number;
+	current?: number;
 	/** 和 pairWith 组成差分对 */
 	pairWith?: string;
 	pairGap?: number;
@@ -124,7 +127,9 @@ export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []
 		const fallbackWidth = rules?.diffPair?.width ?? width;
 		const why = fits
 			? `${d.standard}, IPC-2141 edge-coupled with gap = width`
-			: `${d.standard}; ${d.width === undefined ? 'needs a verified stackup' : `needs ${d.width.toFixed(2)}mm`} ${pad === undefined ? '(pad geometry unavailable)' : `but pads are ${pad.toFixed(2)}mm`}; use project pair rules or set dimensions from the interface requirement`;
+			: `${d.standard}; ${d.width === undefined ? 'needs a verified stackup' : `needs ${d.width.toFixed(2)}mm`} ${pad === undefined ? '(pad geometry unavailable)' : `but pads are ${pad.toFixed(2)}mm`}, so controlled impedance is not possible here. ${/usb/i.test(d.standard)
+				? 'Full-speed USB (12 Mbps: RP2040, ESP32-C3, most MCUs) works without it: keep both lines short, side by side and about equal in length, no action needed. High-speed USB (480 Mbps) needs a 4-layer board'
+				: 'Use project pair rules or set dimensions from the interface requirement'}`;
 		const gap = fits ? d.width! : rules?.diffPair?.gap;
 		pairs.push({
 			nets: [...d.nets],
@@ -148,6 +153,16 @@ export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []
 		for (const net of x.nets)
 			set(net, 'clock', width, `${x.ref} crystal, keep under ${x.maxTrace.toFixed(1)}mm per side`);
 	}
+	for (const x of ctx.snapshot.components.filter(p => p.kind === 'crystal' && !p.pins.some(pin => isSupplyPin(pin.name)))) {
+		for (const net of new Set(x.pins.map(p => p.net).filter((n): n is string => !!n && !topo.isGround(n)))) {
+			for (const r of topo.componentsOn(net, 'resistor')) {
+				const far = topo.otherEnd(r, net);
+				const pins = far ? topo.pins(far) : [];
+				if (far && pins.length === 2 && pins.some(p => p.component.kind === 'ic'))
+					set(far, 'clock', width, `${x.ref} crystal through ${r.ref}`);
+			}
+		}
+	}
 	for (const net of topo.netNames) {
 		if (!topo.isAutoNamed(net) && CLOCK_NET.test(net))
 			set(net, 'clock', width, 'clock by name');
@@ -170,6 +185,16 @@ export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []
 		}
 		if (!powerish.has(net) && topo.pins(net).some(p => p.component.kind === 'ic' && ANALOG_PIN.test(p.pin.name)))
 			set(net, 'analog', width, 'analog input pin');
+	}
+
+	for (const { net, current } of overrides) {
+		if (!current || !(current > 0) || topo.isGround(net))
+			continue;
+		const wide = Math.ceil(widthForCurrent(current, c.stackup.outerCopper, true) * 100) / 100;
+		const tight = Math.ceil(widthForCurrent(current, c.stackup.outerCopper, true, 20) * 100) / 100;
+		const old = plans.get(net);
+		const cls = wide <= width ? old?.class ?? 'power' : old?.class === 'switch-node' ? 'switch-node' : 'high-current';
+		plans.set(net, { net, class: cls, width: Math.max(width, wide), order: ORDER[cls], why: `${current}A in the design, IPC-2221`, ...tight > (rules?.track?.min ?? EASYEDA_DEFAULT_MIN_WIDTH) && { minWidth: tight } });
 	}
 
 	const pour = new Set<string>();
