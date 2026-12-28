@@ -1,7 +1,6 @@
-import type { DatasheetDocument, DatasheetExtractOptions } from '@jlc-magpie/agent';
+import type { DatasheetDocument, DatasheetExtractOptions, DatasheetPage } from '@jlc-magpie/agent';
 import type { FileHandle } from 'node:fs/promises';
 import type { DatasheetCacheEntry, PdfDocument, RenderPage } from '../../extension/src/eda/datasheet-core';
-import type { Network } from './proxy';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -11,7 +10,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { GUIDANCE_CACHE_DAYS } from '@jlc-magpie/agent';
-import { cachedDatasheet, compactDatasheetCache, fetchPdfWith, MAX_PDF_BYTES, parseDatasheet, PDF_CACHE_MAX_BYTES, PDF_CACHE_MAX_DOCUMENTS, PDF_LOAD_OPTIONS, safeHttpsUrl, sha256Hex, streamPdfChunks } from '../../extension/src/eda/datasheet-core';
+import { cachedDatasheet, compactDatasheetCache, fetchPdfWith, MAX_PDF_BYTES, pagesFromText, parseDatasheet, PDF_CACHE_MAX_BYTES, PDF_CACHE_MAX_DOCUMENTS, PDF_LOAD_OPTIONS, safeHttpsUrl, sha256Hex, streamPdfChunks } from '../../extension/src/eda/datasheet-core';
 import { GuidanceStore } from './guidance-store';
 import { routedFetch } from './proxy';
 
@@ -21,6 +20,8 @@ export type DatasheetReader = (url: string, refresh?: boolean, options?: Datashe
 export interface DatasheetReaderOptions {
 	fetch: DatasheetFetch;
 	dir?: string;
+	connectTimeout?: number;
+	idleTimeout?: number;
 	/** 保留天数，和指南缓存一样 */
 	cacheDays?: () => number;
 	render?: RenderPage | null;
@@ -36,18 +37,58 @@ interface PdfMeta {
 }
 
 const DAY = 24 * 60 * 60 * 1000;
+const TEXT_VERSION = 1;
 
 export function datasheetDir(): string {
 	return join(homedir(), '.magpie', 'datasheets');
 }
 
-export function proxiedFetch(net: () => Pick<Network, 'route'> | undefined, fetchFor: typeof routedFetch = routedFetch): DatasheetFetch {
-	return async (url, init) => await fetchFor(net()?.route(url) ?? { kind: 'direct', reason: 'none' })(url, init) as unknown as Response;
+/** 资料下载一律直连，不走代理 */
+export function directFetch(fetchFor: typeof routedFetch = routedFetch): DatasheetFetch {
+	return async (url, init) => await fetchFor({ kind: 'direct', reason: 'none' })(url, init) as unknown as Response;
 }
 
-export function datasheetOptions(net: () => Pick<Network, 'route'> | undefined): { datasheets: DatasheetReader; guidance: GuidanceStore } {
+export function datasheetOptions(): { datasheets: DatasheetReader; guidance: GuidanceStore } {
 	const guidance = new GuidanceStore();
-	return { guidance, datasheets: createDatasheetReader({ fetch: proxiedFetch(net), cacheDays: () => guidance.cacheDays }) };
+	return { guidance, datasheets: createDatasheetReader({ fetch: directFetch(), cacheDays: () => guidance.cacheDays }) };
+}
+
+const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+
+export async function watchedFetch(fetch: DatasheetFetch, url: string, connect: number, idle: number): Promise<{ response: Response; url: string }> {
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const arm = (ms: number, why: string) => {
+		clearTimeout(timer);
+		timer = setTimeout(() => controller.abort(new Error(why)), ms);
+		timer.unref?.();
+	};
+	arm(connect, `No response from ${new URL(url).host} within ${connect / 1000}s`);
+	let response: Response;
+	try {
+		response = await fetch(url, { redirect: 'follow', signal: controller.signal });
+	}
+	catch (error) {
+		clearTimeout(timer);
+		throw controller.signal.aborted && controller.signal.reason instanceof Error ? controller.signal.reason : error;
+	}
+	const finalUrl = response.url || url;
+	if (!response.body || NULL_BODY.has(response.status)) {
+		clearTimeout(timer);
+		return { response, url: finalUrl };
+	}
+	const stalled = `Download from ${new URL(finalUrl).host} stalled: no data for ${idle / 1000}s`;
+	arm(idle, stalled);
+	const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+		transform(chunk, out) {
+			arm(idle, stalled);
+			out.enqueue(chunk);
+		},
+		flush() {
+			clearTimeout(timer);
+		},
+	}));
+	return { response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }), url: finalUrl };
 }
 
 export function createDatasheetReader(options: DatasheetReaderOptions): DatasheetReader {
@@ -69,6 +110,17 @@ export function createDatasheetReader(options: DatasheetReaderOptions): Datashee
 
 	const metaFile = (urlKey: string) => join(dir, `${urlKey}.json`);
 	const pdfFile = (urlKey: string) => join(dir, `${urlKey}.pdf`);
+	const textFile = (urlKey: string) => join(dir, `${urlKey}.text.json`);
+
+	const readText = (urlKey: string, contentHash: string): DatasheetPage[] | undefined => {
+		try {
+			const value = JSON.parse(readFileSync(textFile(urlKey), 'utf8')) as { version: number; contentHash: string; pages: DatasheetPage[] };
+			return value.version === TEXT_VERSION && value.contentHash === contentHash && Array.isArray(value.pages) ? value.pages : undefined;
+		}
+		catch {
+			return undefined;
+		}
+	};
 
 	const readMeta = (urlKey: string): PdfMeta | undefined => {
 		try {
@@ -83,6 +135,7 @@ export function createDatasheetReader(options: DatasheetReaderOptions): Datashee
 	const dropPdf = (urlKey: string) => {
 		rmSync(metaFile(urlKey), { force: true });
 		rmSync(pdfFile(urlKey), { force: true });
+		rmSync(textFile(urlKey), { force: true });
 	};
 
 	const evict = (keep: string) => {
@@ -110,10 +163,7 @@ export function createDatasheetReader(options: DatasheetReaderOptions): Datashee
 
 	const download = async (source: string, urlKey: string): Promise<PdfMeta> => {
 		const { response, url: responseUrl } = await fetchPdfWith(source, [
-			async (target) => {
-				const response = await options.fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
-				return { response, url: response.url || target };
-			},
+			async target => ({ ...await watchedFetch(options.fetch, target, options.connectTimeout ?? 30_000, options.idleTimeout ?? 30_000) }),
 		]);
 		if (!response.ok)
 			throw new Error(`Datasheet request failed with HTTP ${response.status}`);
@@ -165,22 +215,28 @@ export function createDatasheetReader(options: DatasheetReaderOptions): Datashee
 		const urlKey = await sha256Hex(new TextEncoder().encode(source));
 		const documents = readDocuments();
 		const { hit, document: cachedDocument } = cachedDatasheet(documents[urlKey], refresh, ttl(), extract);
-		if (hit)
+		const texts = cachedDocument && (extract.fullText || extract.pages) ? readText(urlKey, cachedDocument.contentHash) : undefined;
+		if (hit && !extract.fullText)
 			return hit;
+		if (hit && texts)
+			return { ...hit, fullText: texts };
+		if (cachedDocument && texts && extract.pages && !extract.figurePages?.length)
+			return pagesFromText(cachedDocument, texts, extract.pages);
 
 		const stored = await storedPdf(source, urlKey, refresh);
 		const pdfjs = await loadPdfjs();
 		const handle = await open(pdfFile(urlKey), 'r');
 		try {
 			const transport = fileTransport(pdfjs, handle, stored.meta.size);
-			const loading = pdfjs.getDocument({ ...PDF_LOAD_OPTIONS, ...pdfjsAssets(), range: transport, length: stored.meta.size });
-			const document = await parseDatasheet(loading, { requestedUrl: source, finalUrl: stored.meta.finalUrl, contentHash: stored.meta.contentHash, sourceCached: stored.cached }, cachedDocument, extract, render);
-			if (!extract.pages) {
-				mkdirSync(dir, { recursive: true });
-				writeAtomic(documentsFile, JSON.stringify(compactDatasheetCache(documents, urlKey, document)));
-			}
+			const document = await parseDatasheet(() => pdfjs.getDocument({ ...PDF_LOAD_OPTIONS, ...pdfjsAssets(), range: transport, length: stored.meta.size }), { requestedUrl: source, finalUrl: stored.meta.finalUrl, contentHash: stored.meta.contentHash, sourceCached: stored.cached }, cachedDocument, { ...extract, fullText: extract.fullText || !cachedDocument?.pageIndex }, render);
+			const { fullText, ...rest } = document;
+			mkdirSync(dir, { recursive: true });
+			if (fullText)
+				writeAtomic(textFile(urlKey), JSON.stringify({ version: TEXT_VERSION, contentHash: document.contentHash, pages: fullText }));
+			if (!extract.pages)
+				writeAtomic(documentsFile, JSON.stringify(compactDatasheetCache(readDocuments(), urlKey, rest)));
 			options.log?.(`datasheet parsed ${new URL(source).hostname}: ${document.pagesAnalyzed}/${document.pageCount} pages indexed, ${document.pages.length} text pages, ${document.figures.length} figures`);
-			return { ...document, cached: false };
+			return { ...rest, ...extract.fullText && fullText && { fullText }, cached: false };
 		}
 		finally {
 			await handle.close().catch(() => {});

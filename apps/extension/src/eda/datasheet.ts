@@ -1,7 +1,7 @@
-import type { DatasheetDocument, DatasheetExtractOptions } from '@jlc-magpie/agent';
+import type { DatasheetDocument, DatasheetExtractOptions, DatasheetPage } from '@jlc-magpie/agent';
 import type { DatasheetCacheEntry, PdfAttempt, PdfDocument } from './datasheet-core';
 import { cachePdfResponse, findCachedPdf, openCachedPdf, readDatasheetCacheDays } from './datasheet-cache';
-import { cachedDatasheet, compactDatasheetCache, fetchPdfWith, MAX_PDF_BYTES, parseDatasheet, PDF_LOAD_OPTIONS, safeHttpsUrl, sha256Hex } from './datasheet-core';
+import { cachedDatasheet, compactDatasheetCache, fetchPdfWith, MAX_PDF_BYTES, pagesFromText, parseDatasheet, PDF_LOAD_OPTIONS, safeHttpsUrl, sha256Hex } from './datasheet-core';
 import { log } from './log';
 
 export { extractPdfUrlCandidates, figureRelevance, inspectPdfResponse, pageSnippet, prioritizePdfUrlCandidates, readResponseText, relevance } from './datasheet-core';
@@ -14,6 +14,8 @@ const CACHE_KEY = 'jlc-magpie.datasheet-cache.v5';
 const RELAY = 'http://127.0.0.1:47821';
 
 let pdfWorker: Worker | undefined;
+const texts = new Map<string, DatasheetPage[]>();
+const MAX_TEXTS = 8;
 const sourceFlights = new Map<string, Promise<Awaited<ReturnType<typeof findCachedPdf>>>>();
 
 export async function extractDatasheet(url: string, refresh = false, options: DatasheetExtractOptions = {}): Promise<DatasheetDocument> {
@@ -22,18 +24,29 @@ export async function extractDatasheet(url: string, refresh = false, options: Da
 	const cacheTtl = await readDatasheetCacheDays() * 24 * 60 * 60 * 1000;
 	const cache = readCache();
 	const { hit, document: cachedDocument } = cachedDatasheet(cache[key], refresh, cacheTtl, options);
-	if (hit)
+	const known = cachedDocument && texts.get(cachedDocument.contentHash);
+	if (hit && !options.fullText)
 		return hit;
+	if (hit && known)
+		return { ...hit, fullText: known };
+	if (cachedDocument && known && options.pages && !options.figurePages?.length)
+		return pagesFromText(cachedDocument, known, options.pages);
 
 	const stored = await getStoredPdf(source, key, refresh);
 	const { transport, meta, pdfjs } = await openCachedPdf(stored.pdf);
 	await ensureWorker(pdfjs);
-	const loading = pdfjs.getDocument({ ...PDF_LOAD_OPTIONS, range: transport, length: meta.size });
-	const document = await parseDatasheet(loading, { requestedUrl: source, finalUrl: meta.finalUrl, contentHash: meta.contentHash, sourceCached: stored.cached }, cachedDocument, options, renderPage);
+	const document = await parseDatasheet(() => pdfjs.getDocument({ ...PDF_LOAD_OPTIONS, range: transport, length: meta.size }), { requestedUrl: source, finalUrl: meta.finalUrl, contentHash: meta.contentHash, sourceCached: stored.cached }, cachedDocument, options, renderPage);
+	const { fullText, ...rest } = document;
+	if (fullText) {
+		texts.delete(document.contentHash);
+		texts.set(document.contentHash, fullText);
+		while (texts.size > MAX_TEXTS)
+			texts.delete(texts.keys().next().value!);
+	}
 	if (!options.pages)
-		writeCache(cache, key, document);
+		writeCache(readCache(), key, rest);
 	log(`datasheet parsed ${new URL(source).hostname}: ${document.pagesAnalyzed}/${document.pageCount} pages indexed, ${document.pages.length} text pages, ${document.figures.length} figures`);
-	return { ...document, cached: false };
+	return { ...rest, ...options.fullText && fullText && { fullText }, cached: false };
 }
 
 async function getStoredPdf(source: string, key: string, refresh: boolean): Promise<{ pdf: NonNullable<Awaited<ReturnType<typeof findCachedPdf>>>; cached: boolean }> {

@@ -1,4 +1,5 @@
 import type { DatasheetDocument, DatasheetExtractOptions, DatasheetIndexPage, DatasheetPage } from '@jlc-magpie/agent';
+import { pdfLines } from './pdf-lines';
 
 type PdfJsApi = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 export type PdfDocument = Awaited<ReturnType<PdfJsApi['getDocument']>['promise']>;
@@ -15,6 +16,8 @@ const MAX_PDF_PAGES = 10_000;
 const MIN_EXTRACTED_CHARS = 200_000;
 const MAX_EXTRACTED_CHARS = 900_000;
 const MAX_PAGE_CHARS = 8_000;
+/** 检索用的原文一页最多留这么多 */
+const MAX_FULL_PAGE_CHARS = 20_000;
 const MAX_INDEX_SNIPPET_CHARS = 420;
 const MAX_REFERENCE_FIGURES = 12;
 const MAX_FIGURE_CHARS = 900_000;
@@ -47,6 +50,18 @@ export const PDF_LOAD_OPTIONS = {
 	verbosity: 0,
 } as const;
 
+export function pagesFromText(document: Omit<DatasheetDocument, 'cached'>, texts: DatasheetPage[], pages: number[]): DatasheetDocument {
+	const wanted = new Set(uniquePages(pages, document.pagesAnalyzed ?? document.pageCount));
+	return {
+		...document,
+		pages: texts.filter(p => wanted.has(p.page)).map(p => ({ page: p.page, text: p.text.slice(0, MAX_PAGE_CHARS) })),
+		figures: [],
+		textTruncated: texts.some(p => !wanted.has(p.page)),
+		sourceCached: true,
+		cached: true,
+	};
+}
+
 export function cachedDatasheet(entry: DatasheetCacheEntry | undefined, refresh: boolean, ttl: number, options: DatasheetExtractOptions): { hit?: DatasheetDocument; document?: Omit<DatasheetDocument, 'cached'> } {
 	const document = !refresh && entry && Date.now() - entry.savedAt < ttl ? entry.document : undefined;
 	if (document && !options.pages && (options.indexOnly || document.pages.length > 0)) {
@@ -60,7 +75,21 @@ export function cachedDatasheet(entry: DatasheetCacheEntry | undefined, refresh:
 	return { document };
 }
 
+/** 前一份手册解析完（不管成没成） */
+let parsing: Promise<unknown> = Promise.resolve();
+
 export async function parseDatasheet(
+	open: () => PdfLoading,
+	...rest: ParseArguments
+): Promise<Omit<DatasheetDocument, 'cached'>> {
+	const mine = parsing.then(() => parseOpened(open(), ...rest));
+	parsing = mine.catch(() => undefined);
+	return mine;
+}
+
+type ParseArguments = Parameters<typeof parseOpened> extends [unknown, ...infer R] ? R : never;
+
+async function parseOpened(
 	loading: PdfLoading,
 	source: PdfSource,
 	cachedDocument: Omit<DatasheetDocument, 'cached'> | undefined,
@@ -69,7 +98,7 @@ export async function parseDatasheet(
 ): Promise<Omit<DatasheetDocument, 'cached'>> {
 	let pdf: PdfDocument | undefined;
 	let metadata: Awaited<ReturnType<NonNullable<PdfDocument>['getMetadata']>> | undefined;
-	let index: { pageIndex: DatasheetIndexPage[]; textTruncated: boolean };
+	let index: { pageIndex: DatasheetIndexPage[]; textTruncated: boolean; fullText?: DatasheetPage[] };
 	let extracted: Awaited<ReturnType<typeof extractSelectedContent>> | undefined;
 	let pageCount: number;
 	let pagesAnalyzed = 0;
@@ -80,7 +109,7 @@ export async function parseDatasheet(
 		metadata = cachedDocument
 			? undefined
 			: await pdf.getMetadata().catch(() => undefined);
-		index = cachedDocument?.pageIndex
+		index = cachedDocument?.pageIndex && !options.fullText
 			? { pageIndex: cachedDocument.pageIndex, textTruncated: cachedDocument.textTruncated }
 			: await indexDocument(pdf, pagesAnalyzed);
 		if (!options.indexOnly) {
@@ -121,6 +150,7 @@ export async function parseDatasheet(
 		...pagesAnalyzed < pageCount && { indexTruncated: true },
 		pages: extracted?.pages ?? [],
 		figures: extracted?.figures ?? [],
+		...options.fullText && index.fullText && { fullText: index.fullText },
 	};
 }
 
@@ -218,22 +248,25 @@ export function hasPdfHeader(bytes: Uint8Array): boolean {
 	return bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2D;
 }
 
-async function indexDocument(pdf: PdfDocument, pagesToAnalyze: number): Promise<{ pageIndex: DatasheetIndexPage[]; textTruncated: boolean }> {
+async function pageLines(page: Awaited<ReturnType<PdfDocument['getPage']>>): Promise<string[]> {
+	const content = await page.getTextContent();
+	return pdfLines(content.items, page.getViewport({ scale: 1 }).width);
+}
+
+async function indexDocument(pdf: PdfDocument, pagesToAnalyze: number): Promise<{ pageIndex: DatasheetIndexPage[]; textTruncated: boolean; fullText: DatasheetPage[] }> {
 	const pageIndex: DatasheetIndexPage[] = [];
+	const texts: DatasheetPage[] = [];
 	for (let firstPage = 1; firstPage <= pagesToAnalyze; firstPage += 4) {
 		const batch = await Promise.all(Array.from({ length: Math.min(4, pagesToAnalyze - firstPage + 1) }, async (_, offset) => {
 			const pageNo = firstPage + offset;
 			const page = await pdf.getPage(pageNo);
 			try {
-				const content = await page.getTextContent();
-				const fullText = content.items
-					.flatMap(item => 'str' in item && item.str ? [item.str] : [])
-					.join(' ')
-					.replace(/\s+/g, ' ')
-					.trim();
+				const lines = await pageLines(page);
+				const fullText = lines.join(' ');
 				if (!fullText)
 					return undefined;
 				return {
+					lines,
 					page: pageNo,
 					score: relevance(fullText),
 					figureScore: figureRelevance(fullText),
@@ -244,9 +277,15 @@ async function indexDocument(pdf: PdfDocument, pagesToAnalyze: number): Promise<
 				page.cleanup();
 			}
 		}));
-		pageIndex.push(...batch.filter((page): page is NonNullable<typeof page> => !!page));
+		for (const page of batch) {
+			if (!page)
+				continue;
+			const { lines, ...entry } = page;
+			pageIndex.push(entry);
+			texts.push({ page: page.page, text: lines.join('\n').slice(0, MAX_FULL_PAGE_CHARS) });
+		}
 	}
-	return { pageIndex, textTruncated: false };
+	return { pageIndex, textTruncated: false, fullText: texts };
 }
 
 async function extractSelectedContent(
@@ -264,13 +303,7 @@ async function extractSelectedContent(
 		const batch = await Promise.all(pageNumbers.slice(first, first + 4).map(async (pageNumber) => {
 			const page = await pdf.getPage(pageNumber);
 			try {
-				const content = await page.getTextContent();
-				const fullText = content.items
-					.flatMap(item => 'str' in item && item.str ? [item.str] : [])
-					.join(' ')
-					.replace(/\s+/g, ' ')
-					.trim();
-				return { page: pageNumber, fullText };
+				return { page: pageNumber, fullText: (await pageLines(page)).join('\n') };
 			}
 			finally {
 				page.cleanup();
