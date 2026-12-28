@@ -2,6 +2,7 @@ import type { RoutingPlan } from '@jlc-magpie/core';
 import type { Board, BoardPad } from '@jlc-magpie/model';
 import type { StitchPad } from './pours';
 import { padShapes } from '@jlc-magpie/core';
+import { outsideObstacles } from './outline';
 
 export interface SrjPoint {
 	x: number;
@@ -69,6 +70,7 @@ export interface RouteTask {
 	pour: string[];
 	fixed: string[];
 	stitch: StitchPad[];
+	guard?: StitchPad[];
 	clearance: number;
 	viaDiameter: number;
 	holeToHole: number;
@@ -85,6 +87,11 @@ export interface TaskOptions {
 }
 
 const MIN_FEATURE = 0.01;
+
+function crowded(board: Board, p: Board['components'][number]['pads'][number], reach: number): boolean {
+	return board.components.some(c => c.pads.some(q => q.net && q.net !== p.net && (q.layer === p.layer || q.layer === 'all' || p.layer === 'all')
+		&& Math.max(Math.abs(q.x - p.x) - (q.width + p.width) / 2, Math.abs(q.y - p.y) - (q.height + p.height) / 2) < reach));
+}
 
 export function buildRouteTask(board: Board, plan: RoutingPlan, options: TaskOptions = {}): RouteTask {
 	const notes: string[] = [];
@@ -107,6 +114,7 @@ export function buildRouteTask(board: Board, plan: RoutingPlan, options: TaskOpt
 	const obstacles: SrjObstacle[] = [];
 	const points = new Map<string, SrjPoint[]>();
 	const stitch: RouteTask['stitch'] = [];
+	const guard: StitchPad[] = [];
 	const asked = options.stitch ?? 'none';
 	let shrunk = 0;
 	for (const c of board.components) {
@@ -117,7 +125,7 @@ export function buildRouteTask(board: Board, plan: RoutingPlan, options: TaskOpt
 			if (!(p.width >= MIN_FEATURE) || !(p.height >= MIN_FEATURE))
 				shrunk++;
 			const noisy = p.net && plan.noisy.includes(p.net);
-			const grow = noisy ? 2 * plan.keepAway : 0;
+			const grow = noisy && !crowded(board, p, plan.keepAway + clearance) ? 2 * plan.keepAway : 0;
 			for (const r of padShapes(p)) {
 				obstacles.push({
 					type: 'rect',
@@ -128,10 +136,12 @@ export function buildRouteTask(board: Board, plan: RoutingPlan, options: TaskOpt
 					connectedTo: p.net ? [p.net] : [],
 				});
 			}
-			if (asked !== 'none' && p.net && pour.has(p.net) && p.layer !== 'all' && layers.length > 1 && layers.includes(p.layer) && !stitched(board, p)) {
+			if (p.net && pour.has(p.net) && p.layer !== 'all' && layers.length > 1 && layers.includes(p.layer) && !stitched(board, p)) {
 				const selected = Array.isArray(asked) ? asked.find(target => target.net === p.net && target.layer === p.layer && Math.hypot(target.x - p.x, target.y - p.y) < 1e-6) : undefined;
 				if (selected || asked === 'all')
 					stitch.push(selected ?? { net: p.net, x: p.x, y: p.y, layer: p.layer });
+				else if (board.pours.every(o => o.net !== p.net) || board.pours.some(o => o.net === p.net && o.layer !== p.layer))
+					guard.push({ net: p.net, x: p.x, y: p.y, layer: p.layer });
 			}
 			if (!p.net || pour.has(p.net) || fixed.has(p.net))
 				continue;
@@ -146,6 +156,8 @@ export function buildRouteTask(board: Board, plan: RoutingPlan, options: TaskOpt
 		obstacles.push({ type: 'rect', layers, center: { x: (x1 + x2) / 2, y: (y1 + y2) / 2 }, width: x2 - x1 + 2 * holeGap, height: y2 - y1 + 2 * holeGap, connectedTo: [] });
 	if (shrunk)
 		notes.push(`${shrunk} pads with no size were given a ${MIN_FEATURE}mm placeholder`);
+	if (board.outline && board.outlineShape && board.outlineShape.length >= 3)
+		obstacles.push(...outsideObstacles(board.outlineShape, board.outline, layers, Math.max(0, (board.rules?.edge ?? 0) - clearance)));
 
 	const connections: SrjConnection[] = [...points]
 		.filter(([, pts]) => pts.length >= 2)
@@ -193,7 +205,7 @@ export function buildRouteTask(board: Board, plan: RoutingPlan, options: TaskOpt
 	const strategy: RouteStrategy = { ...options.strategy, order };
 	const avoid = board.components.flatMap(c => innerRing(c, layers));
 	const preferFullWidth = plan.nets.filter(net => routed.has(net.net) && (net.class === 'power' || net.class === 'high-current' || net.minWidth !== undefined)).map(net => net.net);
-	return { srj, nets: [...routed], preferFullWidth, pour: [...pour], fixed: [...fixed], stitch, clearance, viaDiameter, holeToHole: board.rules?.holeToHole ?? clearance, notes, strategy, ...avoid.length && { avoid } };
+	return { srj, nets: [...routed], preferFullWidth, pour: [...pour], fixed: [...fixed], stitch, ...guard.length && routed.size && { guard }, clearance, viaDiameter, holeToHole: board.rules?.holeToHole ?? clearance, notes, strategy, ...avoid.length && { avoid } };
 }
 
 function innerRing(c: Board['components'][number], layers: string[]): NonNullable<RouteTask['avoid']> {

@@ -4,7 +4,8 @@ import type { RouteStrategy } from '../src';
 import { createAnalysisContext, resolveConfig, routingPlan } from '@jlc-magpie/core';
 import { describe, expect, it } from 'vitest';
 import { BoardBuilder, SnapshotBuilder } from '../../core/test/builder';
-import { buildRouteTask, checkRouting, convert, createRouteRun, faults, finish, GridRun, mergeRepair, octilinear, planRepair, pourConnectivity, relieve, RouteRun, sameLayerGroundBridges, tighten } from '../src';
+import { buildRouteTask, checkRouting, convert, createRouteRun, faults, finish, GridRun, groundPaths, mergeRepair, octilinear, outsideObstacles, planRepair, pourConnectivity, relieve, RouteRun, sameLayerGroundBridges, segmentInShape, spansAt, tighten, withRouting } from '../src';
+import { routingAngles } from '../src/tighten';
 
 function board(): Snapshot {
 	const s = new SnapshotBuilder()
@@ -52,13 +53,17 @@ describe('布线器输入', () => {
 		expect(task.srj.obstacles.every(o => o.width > 0 && o.height > 0)).toBe(true);
 	});
 
-	it('开关节点的焊盘放大一圈，别的线离它远一点', () => {
+	it('开关节点的焊盘放大一圈，别的线离它远一点；紧挨着别的脚的不放大', () => {
 		const s = board();
 		const plan = planOf(s, [{ net: 'SW', class: 'switch-node' }] as never);
 		expect(plan.noisy).toContain('SW');
 		const { srj } = buildRouteTask(s.board!, plan);
-		const sw = srj.obstacles.find(o => o.connectedTo[0] === 'SW')!;
-		expect(sw.width).toBeCloseTo(0.8 + 2 * plan.keepAway);
+		const sw = (ref: string) => {
+			const pad = s.board!.components.find(c => c.ref === ref)!.pads.find(p => p.net === 'SW')!;
+			return srj.obstacles.find(o => o.connectedTo[0] === 'SW' && Math.hypot(o.center.x - pad.x, o.center.y - pad.y) < 1e-6)!.width;
+		};
+		expect(sw('L1')).toBeCloseTo(0.8 + 2 * plan.keepAway);
+		expect(sw('U1')).toBeCloseTo(0.8);
 	});
 
 	it('差分对按计划的对内间距交给布线器', () => {
@@ -116,6 +121,16 @@ describe('布线结果', () => {
 		const bad = checkRouting(s.board!, task, plan, { tracks: [{ net: 'SIG', layer: 'top', x1: a.x, y1: a.y, x2: pad('R1', '2').x, y2: a.y, width: 0.2 }], vias: [] });
 		expect(bad.violations.some(v => v.nets.includes('SIG') && v.gap < task.clearance)).toBe(true);
 		expect(bad.open).toContain('SIG');
+	});
+
+	it('没接网络的焊盘也算铜，贴太近要报', () => {
+		const s = board();
+		const plan = planOf(s);
+		const task = buildRouteTask(s.board!, plan);
+		const loose = s.board!.components.find(c => c.ref === 'R1')!.pads.find(p => p.number === '2')!;
+		delete loose.net;
+		const near = checkRouting(s.board!, task, plan, { tracks: [{ net: 'SIG', layer: 'top', x1: loose.x, y1: loose.y - 2, x2: loose.x, y2: loose.y + 2, width: 0.2 }], vias: [] });
+		expect(near.violations.map(v => v.nets)).toContainEqual(expect.arrayContaining(['SIG', 'R1.2 (no net)']));
 	});
 });
 
@@ -280,6 +295,12 @@ describe('真跑一遍', () => {
 });
 
 /** 只有 0/45/90° 的段 */
+it('怪角度的线段报出长度，焊盘口上的一小截和长斜线分得开', () => {
+	const line = (x2: number, y2: number) => ({ net: 'A', layer: 'top', width: 0.2, x1: 0, y1: 0, x2, y2 });
+	const lengths = routingAngles(board().board!, { tracks: [line(0.18, 0.1), line(5, 2), line(3, 3)], vias: [] }).filter(i => i.type === 'segment').map(i => i.length);
+	expect(lengths).toEqual([0.21, 5.39]);
+});
+
 function octilinearOnly(tracks: Array<{ x1: number; y1: number; x2: number; y2: number }>): boolean {
 	return tracks.every((t) => {
 		const ax = Math.abs(t.x2 - t.x1);
@@ -381,6 +402,41 @@ describe('网格布线器', () => {
 		expect(c.violations).toEqual([]);
 		// 布线器画面里有线，界面能画预览
 		expect(run.sketch().length).toBeGreaterThan(0);
+	});
+
+	it('异形板：板框多边形外面堵上，线绕着 V 形缺口走，不穿到板外', () => {
+		const s = new SnapshotBuilder().r('R1', '1k', 'A', 'X').r('R2', '1k', 'A', 'Y').build();
+		const b = new BoardBuilder(s).outline(0, 0, 20, 12).place('R1', 2.5, 6).place('R2', 17.5, 6).build();
+		const shape: Array<[number, number]> = [[0, 0], [20, 0], [20, 12], [10, 3], [0, 12]];
+		b.board!.outlineShape = shape;
+		const plan = planOf(b);
+		const task = buildRouteTask(b.board!, plan);
+		const blocked = (x: number, y: number) => task.srj.obstacles.some(o => o.connectedTo.length === 0 && Math.abs(x - o.center.x) <= o.width / 2 && Math.abs(y - o.center.y) <= o.height / 2);
+		expect(blocked(10, 8)).toBe(true);
+		expect(blocked(10, 1.5)).toBe(false);
+		expect(blocked(2.5, 6)).toBe(false);
+		const run = new GridRun(task);
+		while (!run.done)
+			run.step(1000);
+		expect(run.unrouted).toEqual([]);
+		const done = finish(b.board!, task, plan, run.output()!);
+		const a = done.out.tracks.filter(t => t.net === 'A');
+		expect(a.length).toBeGreaterThan(0);
+		for (const t of a)
+			expect(segmentInShape([t.x1, t.y1], [t.x2, t.y2], shape, t.width / 2)).toBe(true);
+	});
+
+	it('板框外的横条：只留整条高度都在板里的那段，相邻对齐的并成一块', () => {
+		const diamond: Array<[number, number]> = [[5, 0], [10, 5], [5, 10], [0, 5]];
+		expect(spansAt(diamond, 5)).toEqual([[0, 10]]);
+		const obstacles = outsideObstacles(diamond, [0, 0, 10, 10], ['top'], 0, 1);
+		const covered = (x: number, y: number) => obstacles.some(o => Math.abs(x - o.center.x) <= o.width / 2 && Math.abs(y - o.center.y) <= o.height / 2);
+		expect(covered(0.5, 0.5)).toBe(true);
+		expect(covered(9.5, 9.5)).toBe(true);
+		expect(covered(5, 5)).toBe(false);
+		expect(covered(4.6, 0.5)).toBe(true);
+		const square = outsideObstacles([[2, 2], [8, 2], [8, 8], [2, 8]], [0, 0, 10, 10], ['top'], 0, 1);
+		expect(square.length).toBeLessThan(10);
 	});
 
 	it('顶层被别的网络整条挡住时打过孔从底层绕过去', () => {
@@ -518,6 +574,72 @@ describe('网格布线器', () => {
 		expect(sameLayerGroundBridges(board, 'GND', 0.25, 0.2)).toEqual([]);
 	});
 
+	it('插座定位孔：拉直不切过孔边，验收也查得出离孔太近的线', () => {
+		const s = new SnapshotBuilder().part('connector', 'J1', ['A']).part('connector', 'J2', ['A']).part('connector', 'J3', ['']).build();
+		const { board } = new BoardBuilder(s).outline(0, 0, 20, 10).place('J1', 3, 3, { 1: [0, 0] }).place('J2', 12, 6, { 1: [0, 0] }).place('J3', 18, 9, { 1: [0, 0] }).build();
+		board!.components[2]!.holes = [[7, 2.7, 7.6, 3.3]];
+		board!.rules = { clearance: 0.152, hole: 0.3, track: { min: 0.127, default: 0.25 }, via: { diameter: 0.6, drill: 0.3 } };
+		const plan = planOf({ ...s, board: board! });
+		const task = buildRouteTask(board!, plan);
+		const line = (x1: number, y1: number, x2: number, y2: number) => ({ net: 'A', layer: 'top' as const, x1, y1, x2, y2, width: 0.25 });
+		const through = { tracks: [line(3, 3, 12, 3), line(12, 3, 12, 6)], vias: [] };
+		expect(checkRouting(board!, task, plan, through).violations[0]?.nets).toContain('J3 hole 1');
+		// 绕过孔的线拉直以后还得绕着
+		const around = { tracks: [line(3, 3, 5, 3), line(5, 3, 5, 5), line(5, 5, 9, 5), line(9, 5, 9, 3), line(9, 3, 12, 3), line(12, 3, 12, 6)], vias: [] };
+		expect(checkRouting(board!, task, plan, around).violations).toEqual([]);
+		const out = tighten(board!, task, around);
+		expect(checkRouting(board!, task, plan, out).violations).toEqual([]);
+	});
+
+	it('斜放的焊盘按真实形状算：外接矩形的角碰到铜皮不算接上', () => {
+		const source = new SnapshotBuilder().part('connector', 'J1', ['GND']).part('led', 'U8', ['GND']).build();
+		const { board } = new BoardBuilder(source).outline(0, 0, 20, 10).place('J1', 3, 5, { 1: [0, 0] }).place('U8', 10, 5, { 1: [0, 0] }).build();
+		const [, led] = board!.components;
+		Object.assign(led!, { angle: 40 });
+		const side = 0.8 * (Math.cos(40 * Math.PI / 180) + Math.sin(40 * Math.PI / 180));
+		Object.assign(led!.pads[0]!, { width: side, height: side });
+		const corner: Array<[number, number]> = [[0, 0], [9.6, 0], [9.6, 4.6], [0, 9]];
+		board!.pours.push({ net: 'GND', layer: 'top', bbox: [0, 0, 9.6, 9], fills: [[corner]] });
+		expect(pourConnectivity(board!, 'GND')?.cut.map(g => g.pads)).toEqual([['U8.1']]);
+		led!.angle = 0;
+		expect(pourConnectivity(board!, 'GND')?.cut).toEqual([]);
+	});
+
+	it('地焊盘被别的走线围住：拐弯绕出去，绕不出去就打过孔从另一层走，都不碰别的铜', () => {
+		const source = new SnapshotBuilder().part('connector', 'J1', ['GND']).part('connector', 'U8', ['GND']).part('connector', 'J2', ['SIG']).build();
+		const base = new BoardBuilder(source)
+			.outline(0, 0, 20, 10)
+			.place('J1', 3, 5, { 1: [0, 0] })
+			.place('U8', 10, 5, { 1: [0, 0] })
+			.place('J2', 18, 9, { 1: [0, 0] });
+		const board = base.track('SIG', 'top', 8.5, 9.5, 8.5, 3, 0.25).build().board!;
+		board.rules = { clearance: 0.15, edge: 0.2, hole: 0.2, holeToHole: 0.3, track: { min: 0.127, default: 0.25 }, via: { diameter: 0.6, drill: 0.3 } };
+		const rect = (x1: number, y1: number, x2: number, y2: number): Array<[number, number]> => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+		board.pours.push({ net: 'GND', layer: 'top', bbox: [0, 0, 7, 10], fills: [[rect(0, 0, 7, 10)]] });
+		const options = { width: 0.25, minWidth: 0.127, clearance: 0.15, via: { diameter: 0.6, drill: 0.3 } };
+		const clear = (b: typeof board, path: ReturnType<typeof groundPaths>[number]) => {
+			const task = { nets: [] } as never;
+			const plan = planOf({ ...source, board: b } as Snapshot);
+			return checkRouting({ ...b, tracks: b.tracks }, task, plan, { tracks: path.tracks, vias: path.vias } as never).violations;
+		};
+		expect(sameLayerGroundBridges(board, 'GND', 0.25, 0.15)).toEqual([]);
+		const [bent] = groundPaths(board, 'GND', options);
+		expect(bent).toMatchObject({ pads: ['U8.1'], vias: [] });
+		expect(bent!.tracks.length).toBeGreaterThan(1);
+		expect(clear(board, bent!)).toEqual([]);
+
+		// 四面围死，只有底层有主铜皮能去
+		const ring = [[8.5, 3.5, 11.5, 3.5], [11.5, 3.5, 11.5, 6.5], [11.5, 6.5, 8.5, 6.5], [8.5, 6.5, 8.5, 3.5]] as const;
+		const boxed = { ...board, tracks: ring.map(([x1, y1, x2, y2]) => ({ net: 'SIG', layer: 'top', x1, y1, x2, y2, width: 0.25 })) } as typeof board;
+		boxed.pours = [{ net: 'GND', layer: 'bottom', bbox: [0, 0, 20, 10], fills: [[rect(0, 0, 20, 10)]] }];
+		const paths = groundPaths(boxed, 'GND', options);
+		const down = paths.find(p => p.pads.includes('U8.1'));
+		expect(down?.vias).toHaveLength(1);
+		expect(clear(boxed, down!)).toEqual([]);
+		const tied = { ...boxed, tracks: [...boxed.tracks, ...paths.flatMap(p => p.tracks)], vias: [...boxed.vias, ...paths.flatMap(p => p.vias)] };
+		expect(pourConnectivity(tied, 'GND')?.cut).toEqual([]);
+	});
+
 	it('计划线宽进不了密脚就退到最小线宽布通，空旷处再加宽回去', () => {
 		const s = new SnapshotBuilder().ic('U1', { 1: 'A', 2: 'B', 3: 'C' }).r('R1', '1k', 'B', 'X').build();
 		const b = new BoardBuilder(s).outline(0, 0, 20, 10).place('U1', 4, 5, { 1: [0, -0.5], 2: [0, 0], 3: [0, 0.5] }).place('R1', 16, 5).build();
@@ -563,6 +685,113 @@ describe('网格布线器', () => {
 			for (const w of vias.slice(i + 1))
 				expect(Math.hypot(v.x - w.x, v.y - w.y) - v.drill).toBeGreaterThanOrEqual(0.3 - 1e-9);
 		}
+	});
+
+	it('两根线抢一条只容一根的缝：换方向重来一遍后停下，留住布通的那根', () => {
+		const s = new SnapshotBuilder().r('R1', '1k', 'A', 'X').r('R2', '1k', 'A', 'Y').r('R3', '1k', 'B', 'Z').r('R4', '1k', 'B', 'W').build();
+		const wall = (b: BoardBuilder, layer: 'top' | 'bottom') => layer === 'top'
+			? b.track('W', layer, 6, 0.2, 6, 3.45, 0.4).track('W', layer, 6, 4.55, 6, 7.8, 0.4)
+			: b.track('W', layer, 6, 0.2, 6, 7.8, 0.4);
+		const b = wall(wall(new BoardBuilder(s).outline(0, 0, 12, 8).place('R1', 3, 2.5).place('R2', 9, 2.5).place('R3', 3, 5.5).place('R4', 9, 5.5), 'top'), 'bottom').build();
+		const plan = planOf(b);
+		const task = buildRouteTask(b.board!, plan, { strategy: { directions: { top: 'horizontal', bottom: 'vertical' } } });
+		const run = new GridRun(task);
+		while (!run.done)
+			run.step(1000);
+		expect(run.unrouted).toHaveLength(1);
+		const done = finish(b.board!, task, plan, run.output()!);
+		expect(done.check.open).toEqual(run.unrouted);
+		expect(done.check.violations).toEqual([]);
+		expect((run as unknown as { retried: boolean }).retried).toBe(true);
+	});
+
+	it('被固定的铜挡死的网络不重来，别的照样布通', () => {
+		const s = new SnapshotBuilder().r('R1', '1k', 'A', 'X').r('R2', '1k', 'A', 'Y').r('R3', '1k', 'B', 'Z').r('R4', '1k', 'B', 'W').build();
+		const box = new BoardBuilder(s).outline(0, 0, 20, 20).place('R1', 4, 7).place('R2', 16, 7).place('R3', 4, 13).place('R4', 6, 13);
+		for (const layer of ['top', 'bottom'] as const)
+			box.track('W', layer, 10, 0.1, 10, 19.9, 0.4);
+		const b = box.build();
+		const plan = planOf(b);
+		const task = buildRouteTask(b.board!, plan, { strategy: { directions: { top: 'horizontal', bottom: 'vertical' } } });
+		const run = new GridRun(task);
+		while (!run.done)
+			run.step(1000);
+		expect(run.unrouted).toEqual(['A']);
+		expect((run as unknown as { retried: boolean }).retried).toBe(false);
+		expect(finish(b.board!, task, plan, run.output()!).check.open).toEqual(['A']);
+	});
+
+	const cornered = (room: boolean) => {
+		const s = new SnapshotBuilder().c('C1', '100nF', 'S', 'GND').r('R1', '1k', 'A', 'X').r('R2', '1k', 'Y', 'A').build();
+		const b = new BoardBuilder(s).outline(0, 0, 20, 20).place('C1', 6, 10).place('R1', 9, 3).place('R2', 7, 17).build();
+		const pad = b.board!.components.find(c => c.ref === 'C1')!.pads.find(p => p.net === 'GND')!;
+		const [l, r, d, u] = [pad.x - pad.width / 2 - 0.35, pad.x + pad.width / 2 + 0.2, pad.y - pad.height / 2 - 0.35, pad.y + pad.height / 2 + 0.35];
+		const wall = (layer: 'top' | 'bottom', x1: number, y1: number, x2: number, y2: number) => b.board!.tracks.push({ net: 'W', layer, x1, y1, x2, y2, width: 0.2 });
+		wall('top', l, d, l, u);
+		wall('top', l, d, r, d);
+		wall('top', l, u, r, u);
+		for (const y of [d, u]) {
+			wall('bottom', 0.2, y, 19.8, y);
+			wall('top', 0.2, y, l, y);
+			if (!room)
+				wall('top', r + 0.85, y, 19.8, y);
+		}
+		if (!room)
+			wall('top', r + 0.85, d, r + 0.85, u);
+		b.board!.pours.push(...['top', 'bottom'].map(layer => ({ net: 'GND', layer, bbox: [0, 0, 20, 20] as [number, number, number, number] })));
+		return { b, pad };
+	};
+
+	it('定线宽时间距留一点余量，不刚好压线；差 0.001mm 也算违规，和原生 DRC 一致', () => {
+		const s = new SnapshotBuilder().r('R1', '1k', 'A', 'X').r('R2', '1k', 'Y', 'A').build();
+		const b = new BoardBuilder(s).outline(0, 0, 20, 10).place('R1', 5, 5).place('R2', 15, 5).build();
+		const plan = planOf(b, [{ net: 'A', width: 0.6 }] as never);
+		const task = buildRouteTask(b.board!, plan);
+		const line = { net: 'A', layer: 'top' as const, x1: 8, y1: 2, x2: 12, y2: 2, width: 0.2 };
+		b.board!.tracks.push({ net: 'W', layer: 'top', x1: 6, y1: 2.45, x2: 14, y2: 2.45, width: 0.2 });
+		const widened = relieve(b.board!, task, plan, { tracks: [line], vias: [] }).tracks;
+		expect(widened[0]!.width).toBeGreaterThan(0.3);
+		expect(0.35 - widened[0]!.width / 2).toBeGreaterThanOrEqual(task.clearance + 0.0009);
+		const near = { ...line, width: 2 * (0.35 - task.clearance + 0.0008) };
+		expect(checkRouting(b.board!, task, plan, { tracks: [near], vias: [] }).violations).toHaveLength(1);
+	});
+
+	it('线把地焊盘围死、打不下孔：挤开那根线给它打孔，线绕开照样布通', () => {
+		const { b, pad } = cornered(true);
+		const plan = planOf(b);
+		const task = buildRouteTask(b.board!, plan);
+		const plainRun = new GridRun({ ...task, guard: undefined });
+		while (!plainRun.done)
+			plainRun.step(1000);
+		expect(plainRun.output()!.vias.filter(v => v.net === 'GND')).toEqual([]);
+		// A 布好以后再来打孔就晚了
+		const late = buildRouteTask(withRouting(b.board!, task, plainRun.output()!), plan, { fixedNets: ['A'], stitch: [{ net: 'GND', x: pad.x, y: pad.y, layer: pad.layer }] });
+		const lateRun = new GridRun(late);
+		while (!lateRun.done)
+			lateRun.step(1000);
+		expect(lateRun.output()!.vias).toEqual([]);
+		const run = new GridRun(task);
+		while (!run.done)
+			run.step(1000);
+		const done = finish(b.board!, task, plan, run.output()!);
+		const vias = done.out.vias.filter(v => v.net === 'GND');
+		expect(vias).toHaveLength(1);
+		expect(Math.hypot(vias[0]!.x - pad.x, vias[0]!.y - pad.y)).toBeLessThan(3);
+		expect(done.check.open).toEqual([]);
+		expect(done.check.violations).toEqual([]);
+	});
+
+	it('让出打孔的地方线就布不通：退回原样，宁可不打孔', () => {
+		const { b } = cornered(false);
+		const plan = planOf(b);
+		const task = buildRouteTask(b.board!, plan);
+		const run = new GridRun(task);
+		while (!run.done)
+			run.step(1000);
+		const done = finish(b.board!, task, plan, run.output()!);
+		expect(done.out.vias.filter(v => v.net === 'GND')).toEqual([]);
+		expect(done.check.open).toEqual([]);
+		expect(done.check.violations).toEqual([]);
 	});
 
 	it('粗线挤不过缝就绕大圈不行：缝里细着过去，空旷处再加宽回去', () => {

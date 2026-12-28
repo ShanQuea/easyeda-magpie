@@ -1,7 +1,7 @@
 import type { Board, Component, Locale, ReviewReport, Snapshot, Unit } from '@jlc-magpie/model';
 import type { GuidanceSubagentRequest, GuidanceSummary, GuidanceTranscriptMessage } from './documents';
 import type { StepResult } from './fix';
-import type { DesignHost } from './host';
+import type { DesignHost, PartCandidate } from './host';
 import type { BoardSwitch, MemoryScope } from './session-tools';
 import type { ToolGroup } from './tool-groups';
 import type { Workspace } from './workspace';
@@ -10,9 +10,14 @@ import { formatQuantity, parseQuantity } from '@jlc-magpie/model';
 import { arrangeTools } from './arrange-tools';
 import { blockTools } from './block-tools';
 import { rerouteHint } from './board-view';
+import { boardTools } from './brick-build';
+import { brickTools } from './brick-tools';
+import { vetTools } from './brick-vet';
 import { calcTools } from './calc-tools';
+import { communityTools } from './community-tools';
 import { documentTools } from './document-tools';
 import { applySteps, describeStep, planFix } from './fix';
+import { giftTools } from './gift-tools';
 import { guideTools } from './guides';
 import { layoutTools } from './layout-tools';
 import { manufacturingTools } from './manufacturing-tools';
@@ -20,6 +25,9 @@ import { measureTools } from './measure-tools';
 import { routeTools } from './route-tools';
 import { comparePartCandidates, isDeprecatedLifecycle, lifecycleWarning, partLifecycle } from './selection';
 import { sessionTools } from './session-tools';
+import { shapeTools } from './shape-tools';
+import { simTools } from './sim-tools';
+import { availability, ownNote, ownPartOf, stockGate, stockNote } from './stock';
 import { strategyTools } from './strategy';
 import { repairTrackTool } from './track-repair';
 import { trackTools } from './track-tools';
@@ -35,6 +43,7 @@ export interface ToolContext {
 		loadPages?: (textPages: number[], figurePages: number[]) => Promise<GuidanceSubagentRequest['document']>,
 		onDelta?: (message: GuidanceTranscriptMessage) => void,
 	) => Promise<GuidanceSummary>;
+	signal?: AbortSignal;
 	onProgress?: (message: string) => void;
 	onSubagentMessage?: (message: GuidanceTranscriptMessage) => void;
 	onSubagentDelta?: (message: GuidanceTranscriptMessage) => void;
@@ -45,7 +54,7 @@ export interface ToolContext {
 
 export interface ObjectSchema {
 	type: 'object';
-	properties: Record<string, { type: string; description?: string; items?: { type: string }; enum?: string[] }>;
+	properties: Record<string, { type: string; description?: string; items?: { type: string; properties?: Record<string, unknown>; required?: string[] }; enum?: string[] }>;
 	required?: string[];
 }
 
@@ -108,7 +117,7 @@ export const tools: Tool[] = [
 	},
 	{
 		name: 'search_parts',
-		description: 'Search the EasyEDA / LCSC part library. When several searches are independent, issue them together in the same turn so they can run concurrently. Results include specs, datasheet, stock and lifecycle evidence when exposed by the library. Lifecycle unknown means unverified, not active. Prefer active parts with adequate specs; do not select NRND/obsolete parts for a new design without explicit user approval. Use value + footprint only for true drop-in candidates; check symbol pins and footprint before drawing.',
+		description: 'Search the EasyEDA / LCSC part library. When several searches are independent, issue them together in the same turn so they can run concurrently. Results include specs, datasheet, live JLCPCB assembly stock and lifecycle evidence when available; out-of-stock parts are listed last and marked. Choose an in-stock part BEFORE reading its datasheet or drawing it: reading or drawing an out-of-stock part first asks the user whether they will buy it themselves. Lifecycle unknown means unverified, not active. Prefer active parts with adequate specs; do not select NRND/obsolete parts for a new design without explicit user approval. Use value + footprint only for true drop-in candidates; check symbol pins and footprint before drawing.',
 		input: {
 			type: 'object',
 			properties: {
@@ -120,10 +129,24 @@ export const tools: Tool[] = [
 			},
 		},
 		async run({ workspace }, input) {
-			return (await workspace.host.searchParts({ ...input as Record<string, string>, limit: 50 }))
+			const parts = (await workspace.host.searchParts({ ...input as Record<string, string>, limit: 50 }))
 				.sort(comparePartCandidates)
-				.slice(0, 10)
-				.map(part => ({ ...part, lifecycle: partLifecycle(part).status }));
+				.slice(0, 10);
+			const stock = await availability(workspace, parts.map(p => p.lcsc), parts);
+			// 「我的料」里的最前，缺货的最后
+			const rank = (p: PartCandidate) => ownPartOf(workspace, p.lcsc) ? -1 : ['out-of-stock', 'not-offered'].includes(stock.get(p.lcsc.toUpperCase())?.status ?? '') ? 1 : 0;
+			return parts
+				.sort((a, b) => rank(a) - rank(b))
+				.map((part) => {
+					const a = stock.get(part.lcsc.toUpperCase());
+					const own = ownPartOf(workspace, part.lcsc);
+					return {
+						...part,
+						lifecycle: partLifecycle(part).status,
+						...a?.stock !== undefined && { stock: a.stock },
+						...own ? { userParts: ownNote(own) } : stockNote(a) && { availability: stockNote(a) },
+					};
+				});
 		},
 	},
 	{
@@ -137,6 +160,13 @@ export const tools: Tool[] = [
 	...measureTools,
 	...documentTools,
 	...blockTools,
+	...brickTools,
+	...boardTools,
+	...vetTools,
+	...communityTools,
+	...shapeTools,
+	...simTools,
+	...giftTools,
 	...layoutTools,
 	...arrangeTools,
 	...routeTools,
@@ -149,25 +179,39 @@ export const tools: Tool[] = [
 	...manufacturingTools,
 	{
 		name: 'ask_user',
-		description: 'Show a choice dialog when the user requests one or the workflow requires structured input. For ordinary design decisions, ask in chat instead. Give 2 to 4 short options with your recommendation first. Never use this to replace a write tool\'s required confirmation. Returns the chosen label or typed text.',
+		description: 'Ask the user to decide through a choice dialog (in the terminal it is an arrow-key picker; the user can always type their own answer instead). Pass up to 4 related decisions at once in questions, each with 2 to 4 short options, your recommendation first and marked as recommended, and a description that says the trade-off. Never use this to replace a write tool\'s required confirmation. Returns the chosen label or typed text for each question.',
 		input: {
 			type: 'object',
 			properties: {
-				question: str('The question, one sentence'),
-				options: { type: 'array', items: { type: 'object' }, description: 'e.g. [{"label":"Router follows the project rules (recommended)","description":"Keep 6mil, route again"},{"label":"Relax the rules to 5mil","description":"JLCPCB can make 5mil; more room for tracks"}]' },
+				questions: { type: 'array', items: { type: 'object' }, description: '1 to 4 questions asked one after another, e.g. [{"question":"How does the battery connect?","options":[{"label":"JST-PH2.0 2P (recommended)","description":"Fits 103450 pouch cells, smallest board"},{"label":"18650 holder","description":"Easy to swap, board at least 80mm long"}]}]' },
+				question: str('Single-question form: the question, one sentence'),
+				options: { type: 'array', items: { type: 'object' }, description: 'Single-question form: the options, e.g. [{"label":"Router follows the project rules (recommended)","description":"Keep 6mil, route again"},{"label":"Relax the rules to 5mil","description":"JLCPCB can make 5mil; more room for tracks"}]' },
 			},
-			required: ['question', 'options'],
 		},
 		async run({ workspace }, input) {
-			const options = (Array.isArray(input.options) ? input.options as Array<Record<string, unknown>> : [])
-				.map(o => ({ label: String(o.label ?? '').trim(), ...(o.description ? { description: String(o.description) } : {}) }))
-				.filter(o => o.label);
-			if (options.length < 2 || options.length > 4)
-				throw new Error('Give 2 to 4 options');
+			const raw = Array.isArray(input.questions) && input.questions.length ? input.questions as Array<Record<string, unknown>> : [{ question: input.question, options: input.options }];
+			if (raw.length > 4)
+				throw new Error('Ask at most 4 questions at once');
+			const questions = raw.map((q) => {
+				const options = (Array.isArray(q.options) ? q.options as Array<Record<string, unknown>> : [])
+					.map(o => ({ label: String(o.label ?? '').trim(), ...(o.description ? { description: String(o.description) } : {}) }))
+					.filter(o => o.label);
+				if (options.length < 2 || options.length > 4)
+					throw new Error('Give 2 to 4 options for each question');
+				return { question: String(q.question ?? '').trim(), options };
+			});
 			if (!workspace.host.ask || workspace.host.supports?.('ask') === false)
 				throw new Error('This host cannot show a choice dialog; ask the user in your reply instead');
-			const answer = await workspace.host.ask(String(input.question ?? ''), options);
-			return answer === undefined ? { answered: false, note: 'No answer was received. Do not assume a choice or proceed with work that depends on it.' } : { answer };
+			const answers: Array<{ question: string; answer: string }> = [];
+			for (const [i, q] of questions.entries()) {
+				const answer = await workspace.host.ask(questions.length > 1 ? `(${i + 1}/${questions.length}) ${q.question}` : q.question, q.options);
+				if (answer === undefined) {
+					const note = 'No answer was received. Do not assume a choice or proceed with work that depends on it.';
+					return questions.length === 1 ? { answered: false, note } : { answers, unanswered: questions.slice(i).map(q => q.question), note };
+				}
+				answers.push({ question: q.question, answer });
+			}
+			return questions.length === 1 ? { answer: answers[0]!.answer } : { answers };
 		},
 	},
 	{
@@ -206,6 +250,9 @@ export const tools: Tool[] = [
 		input: { type: 'object', properties: { ref: str('Designator'), lcsc: str('New LCSC number') }, required: ['ref', 'lcsc'] },
 		write: true,
 		async run(ctx, { ref, lcsc }) {
+			const { blocked } = await stockGate(ctx, [String(lcsc)], 'draw');
+			if (blocked)
+				return blocked;
 			const { snapshot } = await ctx.workspace.current();
 			return execute(ctx, await planFix([{ kind: 'usePart', refs: [String(ref)], lcsc: String(lcsc) }], snapshot, ctx.workspace.host));
 		},
@@ -234,13 +281,21 @@ export const tools: Tool[] = [
 	},
 	{
 		name: 'connect_pin',
-		description: 'Connect a pin to a net, clearing an existing no-connect marker before wiring. To move a pin off an existing net, first use disconnect_pin on that physical pin. Use rename_net to rename or merge a whole named net. The user is asked to confirm.',
-		input: { type: 'object', properties: { ref: str('Designator'), pin: str('Pin number or name'), net: str('Net name, e.g. +3.3V') }, required: ['ref', 'pin', 'net'] },
+		description: 'Small edit only: connect one pin to a net with a short stub, clearing an existing no-connect marker before wiring. Not for wiring a new block: draw_block wires a block itself. To move a pin off an existing net, first use disconnect_pin on that physical pin. Use rename_net to rename or merge a whole named net. The user is asked to confirm.',
+		input: { type: 'object', properties: { ref: str('Designator'), pin: str('Pin number or name'), net: str('Net name, e.g. +3.3V'), force: { type: 'boolean', description: 'Only after the user explicitly asks to wire this mostly-unconnected chip by hand' } }, required: ['ref', 'pin', 'net'] },
 		write: true,
 		async run(ctx, input) {
 			const net = String(input.net).trim();
 			const { snapshot } = await ctx.workspace.current();
 			const c = findComponent(snapshot, String(input.ref));
+			const open = c.pins.filter(p => !p.net);
+			if (c.pins.length > 3 && open.length > c.pins.length / 2 && c.pins.length - open.length < 4 && input.force !== true) {
+				return {
+					applied: false,
+					reason: `${c.ref} still has ${open.length} of ${c.pins.length} pins unconnected, so this is wiring a chip pin by pin. That draws overlapping stubs and symbols and can short neighbouring pins. Nothing was drawn.`,
+					next: `Delete ${c.ref} (and any support parts placed for it) with one delete_parts call, then draw its whole block with draw_block: the chip plus its resistors, capacitors and LEDs, with every pin net in parts[].nets. Use connect_pin only for a pin or two on an otherwise wired chip.`,
+				};
+			}
 			const pins = pinsOf(c, String(input.pin)).filter(p => p.net !== net);
 			if (!pins.length)
 				throw new Error(`${c.ref} ${String(input.pin)} is already on ${net}`);
@@ -380,7 +435,7 @@ export const tools: Tool[] = [
 	},
 	{
 		name: 'add_part',
-		description: 'Place a new LCSC part in free space near an existing component and connect its pins to nets with short labelled wires, e.g. an I2C pull-up: lcsc C23162 (4.7kΩ 0603 basic), near U4, nets {"1": "SDA1", "2": "+3.3V"}. Pins left out stay unconnected. Use search_parts to pick the part. The user is asked to confirm.',
+		description: 'Small edit only: place ONE extra LCSC part in free space near an existing component and connect its pins with short labelled wires, e.g. an I2C pull-up added to a finished sheet: lcsc C23162 (4.7kΩ 0603 basic), near U4, nets {"1": "SDA1", "2": "+3.3V"}. It does not lay anything out, so never use it to build or repair a block; draw the whole block with draw_block instead (delete the broken block first). Pins left out stay unconnected. The user is asked to confirm.',
 		input: {
 			type: 'object',
 			properties: {
@@ -399,6 +454,19 @@ export const tools: Tool[] = [
 			const part = (await ctx.workspace.host.searchParts({ lcsc, limit: 1 }))[0];
 			if (!part)
 				throw new Error(`No part ${lcsc} in the library`);
+			const { blocked } = await stockGate(ctx, [lcsc], 'draw');
+			if (blocked)
+				return blocked;
+			const symbolPins = ctx.workspace.host.partPins && ctx.workspace.host.supports?.('partPins') !== false
+				? await ctx.workspace.host.partPins(lcsc).catch(() => [])
+				: [];
+			if (symbolPins.length > 3) {
+				return {
+					applied: false,
+					reason: `${lcsc} has ${symbolPins.length} pins. add_part is for one small two- or three-pin part on a finished sheet; a chip placed this way then gets wired pin by pin into a mess.`,
+					next: 'Draw the chip with its support parts as one block with draw_block.',
+				};
+			}
 			const lifecycle = partLifecycle(part);
 			const lifecycleRisk = lifecycleWarning(part, ctx.locale);
 			if (lifecycleRisk && isDeprecatedLifecycle(part)) {
@@ -499,15 +567,22 @@ export function requireMethod(ctx: ToolContext, method: keyof DesignHost): void 
 		throw new Error(ctx.locale === 'zh' ? '嘉立创里的 jlc-magpie 扩展版本太旧，不支持这个操作，请更新扩展后重新连接' : 'The jlc-magpie extension in EasyEDA Pro is too old for this, please update it and reconnect');
 }
 
-const PCB_ONLY = new Set<keyof DesignHost>(['moveParts', 'drawRouting', 'patchTrack', 'setCopperLayerCount', 'drawOutline', 'pourNet', 'pourRegion', 'moveLabels', 'writeRules', 'addKeepout', 'deleteCopper']);
+const PCB_ONLY = new Set<keyof DesignHost>(['moveParts', 'drawRouting', 'patchTrack', 'setCopperLayerCount', 'drawOutline', 'pourNet', 'pourRegion', 'moveLabels', 'writeRules', 'addKeepout', 'deleteCopper', 'placeImage']);
 
 /** 画图类工具共用：确认、执行、复查 */
 export async function draw(ctx: ToolContext, method: keyof DesignHost, lines: string[], run: () => Promise<void>, options: { sensitive?: boolean } = {}) {
 	requireMethod(ctx, method);
-	if (!await ctx.workspace.host.confirm(lines, options))
+	if (!(ctx.workspace.batchApproved && !options.sensitive) && !await ctx.workspace.host.confirm(lines, options))
 		return { applied: false as const, reason: 'User declined' };
-	await run();
-	const after = await ctx.workspace.refresh({ pcbOnly: PCB_ONLY.has(method) });
+	let after;
+	try {
+		await run();
+		after = await ctx.workspace.refresh({ pcbOnly: PCB_ONLY.has(method) });
+	}
+	catch (error) {
+		ctx.workspace.forget();
+		throw error;
+	}
 	return { applied: true as const, changes: lines, after: delta(ctx.workspace, after, ctx.locale) };
 }
 
