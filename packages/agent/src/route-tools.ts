@@ -6,13 +6,13 @@ import type { CopperLayerCount, RoutingDraft } from './host';
 import type { Image } from './llm';
 import type { Tool, ToolContext } from './tools';
 import { bodyOf, copperOf, gap, groupParts, padShapes, routingPlan, sharedLayers } from '@jlc-magpie/core';
-import { buildRouteTask, faults, finish, mergeRepair, planRepair, pourConnectivity, sameLayerGroundBridges, withRouting } from '@jlc-magpie/router/post';
+import { buildRouteTask, faults, finish, groundPaths, mergeRepair, planRepair, pourConnectivity, sameLayerGroundBridges, withRouting } from '@jlc-magpie/router/post';
 import { edgeReport } from './board-edge';
-import { brokenNets, layoutSvg, placeAt, placementOverlaps } from './board-view';
+import { brokenNets, layoutSvg, overlap, placeAt, placementOverlaps } from './board-view';
 import { WithImages } from './llm';
 import { verifyPcbDrc } from './measure-tools';
 import { measurePaths, pathChecksSchema, pathRegressions, readPathChecks } from './route-paths';
-import { existingConnectivity, routingBoardKey, routingBottlenecks, routingPinches } from './routing-diagnostics';
+import { existingConnectivity, routingBoardChanges, routingBoardKey, routingBottlenecks, routingPinches, segmentDistance, staleCopper } from './routing-diagnostics';
 import { changeRules, missingTables, unitOf } from './rules-edit';
 import { routingStats, toBoard } from './strategy';
 import { draw, requireMethod } from './tools';
@@ -22,7 +22,7 @@ const num = (v: unknown) => typeof v === 'number' && v > 0 ? v : undefined;
 
 const CLASSES: NetClass[] = ['diff-pair', 'switch-node', 'high-current', 'clock', 'analog', 'power', 'signal', 'ground'];
 const mm = (v: number) => Number(v.toFixed(3));
-const RECOVER_ROUTING = 'Inspect the marked pads and copper. For a native clearance error on an existing track, use repair_track_clearance on the reported primitive or the specific blocking track. If there is no local path, trial a small move or rotation of a nearby component with route_board placement. Preserve existing connections and design rules. For an actual open net, investigate the pad escape and blocking copper.';
+const RECOVER_ROUTING = 'Inspect the marked pads and copper. For a native clearance error on an existing track, use repair_track_clearance on the reported primitive or the specific blocking track. If there is no local path, trial a small move or rotation of a nearby component with route_board placement. Preserve existing connections and design rules. For an actual open net, investigate the pad escape and blocking copper; when a fine-pitch chip\'s pins are boxed in by other nets, put the open net first with set_routing_strategy order and run route_board with rerouteAll. When the same net has failed twice, stop patching it net by net: a fresh rerouteAll of the whole board with that net first often connects everything in one go.';
 
 export function summarizePlan(plan: RoutingPlan) {
 	const classes: Record<string, string[]> = {};
@@ -51,6 +51,9 @@ export function summarizePlan(plan: RoutingPlan) {
 		why: Object.fromEntries(plan.nets.filter(n => n.why && n.class !== 'signal' && n.class !== 'ground').map(n => [n.net, n.why])),
 	};
 }
+
+/** 短于这个（mm）的怪角度线段不拦 */
+const ODD_ANGLE = 0.6;
 
 export const routeTools: Tool[] = [
 	{
@@ -250,7 +253,7 @@ export const routeTools: Tool[] = [
 	},
 	{
 		name: 'add_keepout',
-		description: 'Draw a rectangular or polygonal keepout region on the PCB: under an antenna (forbid pour and tracks on all layers), around a mounting hole, or along an angled isolation barrier. Pass box: [x1, y1, x2, y2] or polygon: [[x, y], ...] in mm from the bottom-left corner of the outline. forbid lists what is not allowed inside: pour, tracks, parts, fills; default pour and tracks. layers: "all" (default) or a copper layer name. Forbidden tracks are also added to the routing strategy so route_board stays out. The user is asked to confirm.',
+		description: 'Draw a rectangular or polygonal keepout region on the PCB: under an antenna (forbid pour and tracks on all layers), around a mounting hole, or along an angled isolation barrier. Pass box: [x1, y1, x2, y2] or polygon: [[x, y], ...] in mm from the bottom-left corner of the outline. forbid lists what is not allowed inside: pour, tracks, parts, fills; default pour and tracks. layers: "all" (default) or a copper layer name. Forbidden tracks are also added to the routing strategy so route_board stays out. Forbid parts only where no part sits: for an antenna module keep the default pour and tracks, the module itself covers that area. Draw it once; to change one, first remove it with delete_copper keepouts: true. The user is asked to confirm.',
 		input: {
 			type: 'object',
 			properties: {
@@ -277,6 +280,9 @@ export const routeTools: Tool[] = [
 			const bad = forbid.filter(f => !(f in RULES));
 			if (bad.length)
 				throw new Error(`forbid takes ${Object.keys(RULES).join(', ')}; not ${bad.join(', ')}`);
+			const inside = forbid.includes('parts') ? board.components.filter(c => overlap(bodyOf(c), [box[0] + board.outline![0], box[1] + board.outline![1], box[2] + board.outline![0], box[3] + board.outline![1]])).map(c => c.ref) : [];
+			if (inside.length)
+				throw new Error(`${inside.join(', ')} already sits in this area, so forbidding parts there is a permanent DRC error. Leave parts out of forbid, or shrink the box`);
 			const which = String(input.layers ?? 'all');
 			if (which !== 'all' && !board.copperLayers.includes(which))
 				throw new Error(`layers is all or one of ${board.copperLayers.join(', ')}`);
@@ -317,7 +323,7 @@ export const routeTools: Tool[] = [
 	},
 	{
 		name: 'delete_copper',
-		description: 'Delete tracks and/or vias on the PCB: of the given nets, inside (or crossing) a box, or both; e.g. stitching vias that ended up under an antenna, or a net you want to route again by hand. box is [x1, y1, x2, y2] mm from the bottom-left corner of the outline. At least one of nets or box is required. Pours are rebuilt afterwards. The user is asked to confirm.',
+		description: 'Delete tracks and/or vias on the PCB: of the given nets, inside (or crossing) a box, or both; keepouts: true instead removes the keepout regions that touch the box (tracks and vias stay); e.g. stitching vias that ended up under an antenna, or a net you want to route again by hand. box is [x1, y1, x2, y2] mm from the bottom-left corner of the outline. At least one of nets or box is required. Pours are rebuilt afterwards. The user is asked to confirm.',
 		input: {
 			type: 'object',
 			properties: {
@@ -325,6 +331,7 @@ export const routeTools: Tool[] = [
 				box: { type: 'array', items: { type: 'number' }, description: '[x1, y1, x2, y2] mm' },
 				tracks: { type: 'boolean', description: 'Delete tracks (default true)' },
 				vias: { type: 'boolean', description: 'Delete vias (default true)' },
+				keepouts: { type: 'boolean', description: 'Remove keepout regions touching box, and nothing else' },
 			},
 		},
 		write: true,
@@ -337,31 +344,37 @@ export const routeTools: Tool[] = [
 			const box = input.box === undefined ? undefined : layoutBox(input.box);
 			if (!nets.length && !box)
 				throw new Error('Give nets, box or both; deleting all copper on the board is not allowed');
-			const tracks = input.tracks !== false;
-			const vias = input.vias !== false;
+			const keepouts = input.keepouts === true;
+			if (keepouts && (!box || nets.length))
+				throw new Error('keepouts: true takes box only');
+			const tracks = !keepouts && input.tracks !== false;
+			const vias = !keepouts && input.vias !== false;
 			const [ox, oy] = board.outline;
 			const abs = box && [box[0] + ox, box[1] + oy, box[2] + ox, box[3] + oy].map(mil) as [number, number, number, number];
 			const zh = ctx.locale === 'zh';
-			const what = [tracks && (zh ? '走线' : 'tracks'), vias && (zh ? '过孔' : 'vias')].filter(Boolean).join(zh ? '和' : ' and ');
+			const what = [tracks && (zh ? '走线' : 'tracks'), vias && (zh ? '过孔' : 'vias'), keepouts && (zh ? '禁止区' : 'keepouts')].filter(Boolean).join(zh ? '和' : ' and ');
 			const where = [nets.length && (zh ? `网络 ${nets.join('、')}` : `of ${nets.join(', ')}`), box && (zh ? `(${mm(box[0])}, ${mm(box[1])})–(${mm(box[2])}, ${mm(box[3])})mm 里` : `in (${mm(box[0])}, ${mm(box[1])})-(${mm(box[2])}, ${mm(box[3])})mm`)].filter(Boolean).join(zh ? '、' : ' ');
-			let done = { tracks: 0, vias: 0 };
+			let done: { tracks: number; vias: number; keepouts?: number } = { tracks: 0, vias: 0 };
 			const result = await draw(ctx, 'deleteCopper', [zh ? `删掉${where}的${what}` : `Delete ${what} ${where}`], async () => {
-				done = await ctx.workspace.host.deleteCopper!({ ...nets.length && { nets }, ...abs && { box: abs }, tracks, vias });
+				done = await ctx.workspace.host.deleteCopper!({ ...nets.length && { nets }, ...abs && { box: abs }, tracks, vias, ...keepouts && { keepouts } });
 			});
+			if (result.applied && keepouts && box)
+				ctx.workspace.strategy = { ...ctx.workspace.strategy, keepouts: ctx.workspace.strategy.keepouts?.filter(k => !overlap(k.box, box)) };
 			return result.applied ? { ...result, deleted: done } : result;
 		},
 	},
 	{
 		name: 'check_ground',
-		description: 'Check whether every ground pad reaches the main copper after filling. Returns disconnected pad groups, same-layer track candidates that pass the current copper-clearance checks, and available via-stitch landing evidence. Read-only by default. Compare measured options against isolation, return paths, existing copper, and circuit needs; use connect_ground for a selected same-layer candidate, or stitch:true only when you deliberately choose the via option. Rebuild and recheck after any write.',
-		input: { type: 'object', properties: { net: { type: 'string', description: 'Specific poured net, default ground nets' }, stitch: { type: 'boolean', description: 'Connect only disconnected groups where a local via reaches the main copper' } } },
+		description: 'Check whether every ground pad reaches the main copper after filling. Returns disconnected pad groups, same-layer track candidates that pass the current copper-clearance checks, and available via-stitch landing evidence. Read-only by default. Compare measured options against isolation, return paths, existing copper, and circuit needs; use connect_ground to tie in one selected group. stitch:true connects everything it can by itself: a via per cut-off group first, then the listed same-layer links and local paths for groups with no room for a via, refilling and rechecking after each step; cutOff in the result is what is still left.',
+		input: { type: 'object', properties: { net: { type: 'string', description: 'Specific poured net, default ground nets' }, stitch: { type: 'boolean', description: 'Connect all disconnected groups that a via, a same-layer link or a local path can reach' } } },
 		async run(ctx, input) {
-			return stitchGround(ctx, !!input.stitch, typeof input.net === 'string' ? input.net : undefined);
+			const net = typeof input.net === 'string' ? input.net : undefined;
+			return input.stitch ? connectGroundIslands(ctx, net) : stitchGround(ctx, false, net);
 		},
 	},
 	{
 		name: 'connect_ground',
-		description: 'Apply one exact same-layer ground tie previously listed by check_ground. Choose the candidate after considering its measured length, isolation boundary, return path, and nearby circuit. The tool recomputes it against the current board, asks for confirmation, writes only that local track, rebuilds the pour, and verifies whether the pad group reaches main copper. It never rips up or reroutes the whole ground net. If no candidate is reported, inspect alternate paths or use a via stitch only when its landing evidence is valid.',
+		description: 'Tie one cut-off ground pad group to main copper: the straight same-layer link or the local path (bends, a layer change through a via) listed by check_ground. Choose the candidate after considering its measured length, isolation boundary, return path, and nearby circuit. The tool recomputes it against the current board, asks for confirmation, writes only that local path, rebuilds the pour, and verifies whether the pad group reaches main copper. It never rips up or reroutes the whole ground net. If no candidate is reported, inspect alternate paths or use a via stitch only when its landing evidence is valid.',
 		input: {
 			type: 'object',
 			properties: {
@@ -388,19 +401,23 @@ export const routeTools: Tool[] = [
 			const clearance = board.rules?.clearance ?? plan.defaults.clearance;
 			const bridge = sameLayerGroundBridges(board, net, width, clearance)
 				.find(candidate => candidate.pads.includes(pad));
-			if (!bridge)
-				throw new Error(`No currently legal same-layer candidate reaches main copper for ${pad} on ${net}. Refresh check_ground and choose another measured option; do not retry a whole-net route unchanged.`);
-			const draft = draftOf({ tracks: [bridge.track], vias: [] }, board.layerIds, []);
+			const tie = bridge
+				? { tracks: [bridge.track], vias: [], length: bridge.length }
+				: localGroundPaths(board, plan, net).find(candidate => candidate.pads.includes(pad));
+			if (!tie)
+				throw new Error(`No currently legal local path reaches main copper for ${pad} on ${net}. Refresh check_ground and choose another measured option; do not retry a whole-net route unchanged.`);
+			const draft = draftOf({ tracks: tie.tracks, vias: tie.vias }, board.layerIds, []);
+			const tieLayers = [...new Set(tie.tracks.map(t => t.layer))].join(' / ');
 			let drawn: { tracks: number; vias: number; pours?: number } | undefined;
 			const result = await draw(ctx, 'drawRouting', [
 				ctx.locale === 'zh'
-					? `只连接 ${pad} 所在的 ${net} 孤立地组：${bridge.track.layer} 层 ${mm(bridge.length)} mm 直连主地铜；按当前规则核对净距，不加过孔、不重布整网`
-					: `Tie the isolated ${net} group at ${pad} to main copper with the verified ${mm(bridge.length)} mm ${bridge.track.layer}-layer link; preserve existing routing and add no via`,
+					? `只连接 ${pad} 所在的 ${net} 孤立地组：${tieLayers} 层走 ${mm(tie.length)} mm 到主地铜，${tie.vias.length ? `加 ${tie.vias.length} 个过孔` : '不加过孔'}；按当前规则核对净距，不重布整网`
+					: `Tie the isolated ${net} group at ${pad} to main copper with a verified ${mm(tie.length)} mm ${tieLayers}-layer path and ${tie.vias.length} vias; preserve existing routing`,
 			], async () => { drawn = await ctx.workspace.host.drawRouting!(draft); });
 			if (!result.applied)
 				return result;
-			if (drawn?.tracks !== 1 || drawn.vias !== 0)
-				return { ...result, written: drawn, warning: `EasyEDA wrote ${drawn?.tracks ?? 0}/1 tracks and ${drawn?.vias ?? 0}/0 vias. Inspect the PCB and run native DRC before any retry.` };
+			if (drawn?.tracks !== tie.tracks.length || drawn.vias !== tie.vias.length)
+				return { ...result, written: drawn, warning: `EasyEDA wrote ${drawn?.tracks ?? 0}/${tie.tracks.length} tracks and ${drawn?.vias ?? 0}/${tie.vias.length} vias. Inspect the PCB and run native DRC before any retry.` };
 			if (!drawn.pours)
 				return { ...result, written: drawn, warning: 'The local tie was written but the copper fill was not rebuilt. Rebuild pours, then run check_ground and native DRC.' };
 			const after = (await ctx.workspace.analysis()).snapshot.board;
@@ -410,8 +427,9 @@ export const routeTools: Tool[] = [
 				...result,
 				net,
 				pad,
-				lengthMm: mm(bridge.length),
-				layer: bridge.track.layer,
+				lengthMm: mm(tie.length),
+				layer: tieLayers,
+				...tie.vias.length && { vias: tie.vias.length },
 				connectedToMainCopper,
 				...!connectedToMainCopper && { warning: 'The selected pad group still does not reach main copper after refill. Review the new fill geometry before choosing another repair.' },
 			};
@@ -497,12 +515,13 @@ export const routeTools: Tool[] = [
 				nets: { type: 'array', items: { type: 'string' }, description: 'Only route these nets' },
 				reroute: { type: 'array', items: { type: 'string' }, description: 'Rip up the existing tracks of these nets and route them again' },
 				rerouteAll: { type: 'boolean', description: 'Rip up every existing track and route the whole board again' },
-				stitchPads: { type: 'array', items: { type: 'string' }, description: 'Explicit pads REF.PIN (or REF for all) that need a local via for a datasheet or return-path requirement. The net must already have a pour. Default none.' },
+				stitchPads: { type: 'array', items: { type: 'string' }, description: 'Explicit pads REF.PIN (or REF for all) that need a local via for a datasheet or return-path requirement. The net must already have a pour. Pads the routes would close in get a via on their own; no need to name them. Default none.' },
 				skipStitch: { type: 'array', items: { type: 'string' }, description: 'Exclude these REF.PIN or REF entries from stitchPads' },
 				placement: { type: 'array', items: { type: 'object' }, description: 'Preview-only moves like place_parts: [{ref, x, y, angle?, side?}], body centre in mm from outline bottom-left. An empty array with reroute compares new copper at unchanged placement. The result cannot be applied as routing.' },
 				allowConnectorOverhang: { type: 'boolean', description: 'For read-only placement previews, allow connector bodies to extend past the board edge only when their pads remain inside and their plug side faces outward. compare_layouts uses this for valid edge-mounted connectors.' },
 				previewOutline: { type: 'array', items: { type: 'number' }, description: 'Absolute outline box from compare_board_sizes, for a dry run with its placement. Existing routing and pours are excluded from this size trial.' },
 				previewLayers: { type: 'number', description: 'Read-only from-scratch routing trial on a synthetic even-layer candidate from 2 to 32. No project stackup or copper is changed. Inner-layer thickness, dielectric, plane continuity and impedance are not verified; assumes through vias only.' },
+				allowOddAngles: { type: 'boolean', description: 'Also accept long segments that are not at 45 or 90 degrees. They are electrically fine, only untidy: use it when the only thing blocking a net is its angle' },
 				forceRetry: { type: 'boolean', description: 'Bypass unchanged-attempt and regression locks when intentionally retrying' },
 				pathChecks: pathChecksSchema,
 			},
@@ -581,8 +600,13 @@ export const routeTools: Tool[] = [
 			const fixedNets = [...boardNets].filter(n => deferGround.includes(n) || (drawn.has(n) && !reroute.includes(n)) || ((localScope || only.length > 0) && !only.includes(n)));
 			const strategy = toBoard(ctx.workspace.strategy, board);
 			const skip = new Set(list(input.skipStitch));
-			const named = [...new Set(list(input.stitchPads))].filter(name => !skip.has(name) && !skip.has(name.split('.')[0]!));
+			const kept = (name: string) => !skip.has(name) && !skip.has(name.split('.')[0]!);
+			const remembered = input.rerouteAll ? [...ctx.workspace.strandedPads].filter(name => kept(name) && stitchable(board, name)) : [];
+			const asked = [...new Set(list(input.stitchPads))].filter(kept);
+			const named = [...new Set([...asked, ...remembered])];
 			const stitch = stitchList(board, named);
+			if (!preview)
+				asked.filter(name => name.includes('.')).forEach(name => ctx.workspace.strandedPads.add(name));
 			const task = buildRouteTask(board, plan, { fixedNets, strategy, stitch });
 			const trialed = new Set(task.nets);
 			const multiPad = new Set<string>();
@@ -630,7 +654,7 @@ export const routeTools: Tool[] = [
 				ctx.workspace.routed = undefined;
 				ctx.workspace.partialRouted = undefined;
 			}
-			const result = await routeAndRepair(ctx, board, plan, task);
+			const result = await routeAndRepair(ctx, board, plan, task, input.allowOddAngles === true);
 			const pathComparison = pathChecks.length && result.done
 				? {
 						before: measurePaths(live, pathChecks),
@@ -643,7 +667,7 @@ export const routeTools: Tool[] = [
 			);
 			const worsenedPaths = placementTrial && pathComparison ? pathRegressions(pathComparison.before, pathComparison.draft) : [];
 			const belowMinimum = result.done?.check.belowCurrentMinimum ?? [];
-			const shapeIssues = result.done?.angles ?? [];
+			const shapeIssues = input.allowOddAngles === true ? [] : (result.done?.angles ?? []).filter(issue => issue.type === 'segment' && (issue.length ?? Infinity) >= ODD_ANGLE);
 			const clearanceNets = result.done?.check.violations.flatMap(violation => violation.fresh) ?? [];
 			const blocked = [...new Set([...clearanceNets, ...shapeIssues.map(issue => issue.net), ...belowMinimum.flatMap(({ track }) => track.net ? [track.net] : [])])];
 			const problems = result.done ? [...new Set([...result.done.check.open, ...blocked])] : task.nets;
@@ -664,7 +688,7 @@ export const routeTools: Tool[] = [
 				ctx.workspace.routed = { out: result.done.out, remove, nets: task.nets, boardKey, pathChecks };
 			}
 			else if (!preview && result.done && cleanNets.length > 0) {
-				const cleanSet = new Set(cleanNets);
+				const cleanSet = new Set([...cleanNets, ...task.pour.filter(net => !blockedNetSet.has(net))]);
 				const partialOut: RouteOutput = {
 					tracks: result.done.out.tracks.filter(t => t.net && cleanSet.has(t.net)),
 					vias: result.done.out.vias.filter(v => v.net && cleanSet.has(v.net)),
@@ -673,6 +697,7 @@ export const routeTools: Tool[] = [
 					ctx.workspace.partialRouted = {
 						out: partialOut,
 						remove: remove.filter(net => cleanSet.has(net)),
+						rerouted: remove,
 						nets: task.nets,
 						cleanNets,
 						blockedNets: [...blockedNetSet],
@@ -681,6 +706,7 @@ export const routeTools: Tool[] = [
 					};
 				}
 			}
+			const freed = result.done ? guardedPads(board, task, result.done.out) : [];
 			const auto = broken.filter(n => !explicitReroute.includes(n));
 			const localComparison = placementTrial && result.done ? compareTrialCopper(live, result.done.out, trialed) : undefined;
 			const summary = {
@@ -710,6 +736,8 @@ export const routeTools: Tool[] = [
 					},
 				},
 				...task.stitch.length && { explicitStitchPads: task.stitch.length },
+				...remembered.some(name => !asked.includes(name)) && { rememberedStitchPads: remembered.filter(name => !asked.includes(name)) },
+				...freed.length && { groundPadsGivenVias: freed, groundPadsNote: 'The routes had closed these pour-net pads in, so nearby tracks were moved and each pad got its own via. They are written together with the routes.' },
 				...!placementTrial && pendingGround.length && { pendingGround, afterApplying: 'Pour these ground nets after writing the signal and supply tracks, then run check_ground.' },
 				...auto.length && { reroutedIncomplete: auto, note: 'These nets had tracks that did not connect all their pads, so they were ripped up and routed again.' },
 				...preview && { preview: true, apply: 'Compare against the existing copper and other candidates first. Placement previews do not verify native DRC, final copper fill or isolation.' },
@@ -725,6 +753,10 @@ export const routeTools: Tool[] = [
 						],
 						next: 'Compare open nets, width violations, via count and path quality across candidates. Choose the lowest supported layer count that meets circuit requirements. Obtain the exact fabrication stackup before claiming impedance compliance. After user confirmation, set_copper_layer_count, route again on the real stackup, then apply and run native DRC.',
 					},
+				},
+				...!preview && (ctx.workspace.routed || ctx.workspace.partialRouted) && {
+					written: false,
+					toWrite: 'Nothing is on the PCB yet. This is a draft: call apply_routing to write it.',
 				},
 				...(regressions.length || blocked.length) && {
 					applyBlocked: [...new Set([...regressions, ...blocked])],
@@ -958,7 +990,7 @@ export const routeTools: Tool[] = [
 			if (!source) {
 				if (ctx.workspace.partialRouted)
 					throw new Error(`The last route_board had issues on ${ctx.workspace.partialRouted.blockedNets.join(', ')}; pass allowPartial: true or an explicit nets subset from [${ctx.workspace.partialRouted.cleanNets.join(', ')}] to commit only the clean nets`);
-				throw new Error('Nothing routed yet: call route_board first');
+				throw new Error('No draft to write: route_board first. If it was just called, its draft was already written, or every net in it was open or listed in applyBlocked');
 			}
 			const availableNets: string[] = ctx.workspace.routed
 				? ctx.workspace.routed.nets
@@ -985,8 +1017,12 @@ export const routeTools: Tool[] = [
 			const ids = board?.layerIds;
 			if (!ids)
 				throw new Error(`No PCB data (${ctx.workspace.boardStatus})`);
-			if (routingBoardKey(board) !== routed.boardKey)
-				throw new Error('PCB geometry or rules changed since routing. Run route_board again before applying.');
+			const changes = routingBoardChanges(routed.boardKey, routingBoardKey(board));
+			if (changes.length)
+				throw new Error(`PCB geometry or rules changed since routing: ${changes.join('; ')}. Run route_board again before applying.`);
+			const rerouted = ctx.workspace.routed ? [] : ctx.workspace.partialRouted!.rerouted;
+			const stale = staleCopper(board, rerouted.filter(net => !routed.remove.includes(net)), routed.out, board.rules?.clearance ?? 0.15);
+			routed.remove.push(...stale);
 			const draft = draftOf(routed.out, ids, routed.remove);
 			const lost = draft.tracks.find(t => !t.layer);
 			if (lost)
@@ -1013,6 +1049,8 @@ export const routeTools: Tool[] = [
 			const unfilled = pour.size && !drawn.pours;
 			if (unfilled)
 				return { ...result, drawn, warning: 'EasyEDA did not confirm that all pours were rebuilt. Rebuild them (Shift+B) before judging pour connectivity with run_drc.' };
+			if (input?.verify === false)
+				return { ...result, drawn, ...stale.length && { removedToo: stale } };
 			const topology = (await ctx.workspace.analysis()).get('topology');
 			const pendingGround = topology.netNames.filter(net => topology.isGround(net) && !pour.has(net));
 			const ground = [...pour].some(net => net && topology.isGround(net)) ? await stitchGround(ctx, false) : undefined;
@@ -1028,6 +1066,7 @@ export const routeTools: Tool[] = [
 			return {
 				...result,
 				drawn,
+				...stale.length && { removedToo: stale, removedWhy: 'Their old tracks were in the way of the new ones; route these nets next.' },
 				...routed.pathChecks?.length && {
 					pathReadback: ctx.workspace.snapshot?.board
 						? measurePaths(ctx.workspace.snapshot.board, routed.pathChecks)
@@ -1151,7 +1190,7 @@ export const routeTools: Tool[] = [
 						continue;
 					const hit = gap(item.shape, other.shape);
 					minMeasuredGap = Math.min(minMeasuredGap, hit.d);
-					if (hit.d < clearance - 1e-3) {
+					if (hit.d < clearance - 1e-4) {
 						const otherLabel = other.net === unassigned ? `${other.ref ?? ''}.${other.pad ?? 'unassigned'}` : other.net;
 						violations.push(`${item.net} ↔ ${otherLabel}: ${mm(hit.d)}mm at (${mm(hit.x - ox)}, ${mm(hit.y - oy)})mm, need ${mm(clearance)}mm`);
 					}
@@ -1165,7 +1204,7 @@ export const routeTools: Tool[] = [
 						continue;
 					const hit = gap(a.shape, b.shape);
 					minMeasuredGap = Math.min(minMeasuredGap, hit.d);
-					if (hit.d < clearance - 1e-3)
+					if (hit.d < clearance - 1e-4)
 						violations.push(`${a.net} ↔ ${b.net} (new copper): ${mm(hit.d)}mm at (${mm(hit.x - ox)}, ${mm(hit.y - oy)})mm, need ${mm(clearance)}mm`);
 				}
 			}
@@ -1242,7 +1281,29 @@ export function stitchList(board: Board, names: string[]): 'none' | Array<{ net:
 	return out;
 }
 
-async function stitchGround(ctx: ToolContext, stitch: boolean, net?: string) {
+function stitchable(board: Board, name: string): boolean {
+	const [ref, pin] = name.split('.');
+	const pour = new Set(board.pours.map(p => p.net));
+	return !!board.components.find(c => c.ref === ref)?.pads.some(p => p.number === pin && p.net && pour.has(p.net) && p.layer !== 'all');
+}
+
+function guardedPads(board: Board, task: RouteTask, out: RouteOutput): string[] {
+	const ends = out.tracks.filter(t => task.pour.includes(t.net ?? ''));
+	const mine = (task.guard ?? []).filter(g => ends.some(t => t.net === g.net && t.layer === g.layer
+		&& Math.min(Math.hypot(t.x1 - g.x, t.y1 - g.y), Math.hypot(t.x2 - g.x, t.y2 - g.y)) < 0.05));
+	return board.components.flatMap(c => c.pads.filter(p => mine.some(g => g.net === p.net && g.layer === p.layer && g.x === p.x && g.y === p.y)).map(p => `${c.ref}.${p.number}`));
+}
+
+function localGroundPaths(board: Board, plan: ReturnType<typeof routingPlan>, net: string) {
+	return groundPaths(board, net, {
+		width: plan.nets.find(item => item.net === net)?.width ?? plan.defaults.width,
+		minWidth: plan.defaults.minWidth,
+		clearance: board.rules?.clearance ?? plan.defaults.clearance,
+		via: { diameter: plan.defaults.viaDiameter, drill: plan.defaults.viaDrill },
+	});
+}
+
+async function stitchGround(ctx: ToolContext, stitch: boolean, net?: string, brief = false) {
 	const zh = ctx.locale === 'zh';
 	let added = 0;
 	let previousOpen: number | undefined;
@@ -1268,31 +1329,45 @@ async function stitchGround(ctx: ToolContext, stitch: boolean, net?: string) {
 					}));
 				}).slice(0, 24)
 			: [];
-		const report = {
+		const straight = new Set(sameLayerLinks.flatMap(link => link.pads));
+		const findPaths = () => board.layerIds && !brief
+			? checks.flatMap(check => check.cut.some(g => !g.pads.some(p => straight.has(p)))
+					? localGroundPaths(board, plan, check.net).filter(p => !p.pads.some(id => straight.has(id))).map(p => ({
+							net: check.net,
+							pads: p.pads,
+							layers: [...new Set(p.tracks.map(t => t.layer))],
+							lengthMm: mm(p.length),
+							vias: p.vias.length,
+						}))
+					: [])
+			: [];
+		const report = (localPaths = findPaths()) => ({
 			nets: checks.map(c => ({ net: c.net, islands: c.islands, cutOff: c.cut.map(g => g.pads.join(' ')) })),
 			...sameLayerLinks.length && { sameLayerLinks },
+			...localPaths.length && { localPaths, connect: 'connect_ground with one pad of a group ties it in along the path listed here.' },
 			...checks.length !== nets.length && { unverified: nets.filter(name => !checks.some(check => check.net === name)) },
 			...added && { stitchVias: added },
-		};
+		});
 		if (!checks.length) {
-			return { ...report, note: nets.length ? 'Rebuild the copper pours (Shift+B), then check the actual fill.' : 'No matching copper pour. Use pour_ground first.' };
+			return { ...report(), note: nets.length ? 'Rebuild the copper pours (Shift+B), then check the actual fill.' : 'No matching copper pour. Use pour_ground first.' };
 		}
 		const targets = checks.flatMap(c => c.cut.flatMap(g => g.stitch ? [g.stitch] : []));
+		checks.forEach(c => c.cut.forEach(g => g.pads[0] && ctx.workspace.strandedPads.add(g.pads[0])));
 		const openCount = checks.flatMap(check => check.cut).reduce((count, group) => count + group.pads.length, 0);
 		const withoutLanding = checks.flatMap(c => c.cut.filter(g => !g.stitch).map(g => g.pads.join(' ')));
 		const hint = withoutLanding.length ? { withoutLanding, hint: 'These groups need a same-layer connection or a placement/pour adjustment to reach the main copper.' } : {};
 		if (previousOpen !== undefined && openCount >= previousOpen)
-			return { ...report, ...hint, note: 'Rebuilt fill did not improve connectivity. Inspect the remaining groups before adding any more vias.' };
+			return { ...report(), ...hint, note: 'Rebuilt fill did not improve connectivity. Inspect the remaining groups before adding any more vias.' };
 		if (!targets.length || !stitch || round >= STITCH_ROUNDS)
-			return { ...report, ...hint, ...targets.length && !stitch && { next: 'check_ground with stitch: true adds one via per cut-off group' } };
+			return { ...report(), ...hint, ...targets.length && !stitch && { next: 'check_ground with stitch: true adds one via per cut-off group' } };
 		if (!ctx.workspace.host.route || !board.layerIds)
-			return { ...report, error: 'This host cannot route' };
+			return { ...report(), error: 'This host cannot route' };
 		const routedPlan = { ...plan, pour: [...new Set([...plan.pour, ...nets])] };
 		const fixedNets = [...new Set(board.components.flatMap(part => part.pads.flatMap(pad => pad.net ? [pad.net] : [])))];
 		const task = buildRouteTask(board, routedPlan, { fixedNets, strategy: toBoard(ctx.workspace.strategy, board), stitch: targets });
 		const res = await ctx.workspace.host.route(task);
 		if (!res.out?.vias.length)
-			return { ...report, ...hint, error: res.error ?? 'No room for a stitching via next to these pads: move a part or a track near them' };
+			return { ...report(), ...hint, error: res.error ?? 'No room for a stitching via right next to these pads. Groups listed under sameLayerLinks or localPaths can be tied in with connect_ground; for the others move a part or a track near them, or start the routing over: delete_copper with nets naming this ground net (old stitching left behind crowds the signals), then route_board with rerouteAll, which reserves vias for every pad found cut off on this board so far, then apply_routing and check_ground with stitch again. Naming only the pads listed here usually cuts off others. Keep hand-placed thermal vias by naming their pads in stitchPads.' };
 		previousOpen = openCount;
 		const draft = draftOf(res.out, board.layerIds, []);
 		let rebuilt = false;
@@ -1303,14 +1378,124 @@ async function stitchGround(ctx: ToolContext, stitch: boolean, net?: string) {
 			vias = result.vias;
 		});
 		if (!done.applied)
-			return { ...report, ...done };
+			return { ...report(), ...done };
 		added += vias;
 		if (!rebuilt)
-			return { ...report, stitchVias: added, note: 'Rebuild copper pours (Shift+B) before checking the remaining pads.' };
+			return { ...report(), stitchVias: added, note: 'Rebuild copper pours (Shift+B) before checking the remaining pads.' };
 	}
 }
 
-async function routeAndRepair(ctx: ToolContext, board: Board, plan: RoutingPlan, task: RouteTask): Promise<{ done: Finished; rounds: string[] } | { done?: undefined; error: string }> {
+const TIE_ROUNDS = 3;
+
+async function connectGroundIslands(ctx: ToolContext, net?: string) {
+	const zh = ctx.locale === 'zh';
+	const stitched = await stitchGround(ctx, true, net, !!ctx.workspace.host.drawRouting);
+	if (!('nets' in stitched) || !stitched.nets.some(n => n.cutOff.length) || 'applied' in stitched || !ctx.workspace.host.drawRouting)
+		return stitched;
+	let tied = 0;
+	let left = Infinity;
+	for (let round = 0; round < TIE_ROUNDS; round++) {
+		const analysis = await ctx.workspace.analysis();
+		const board = analysis.snapshot.board;
+		if (!board?.layerIds)
+			break;
+		const plan = routingPlan(analysis, ctx.workspace.routing);
+		const open = stitched.nets.flatMap(n => pourConnectivity(board, n.net)?.cut.map(group => ({ net: n.net, pads: group.pads })) ?? []);
+		// 上一批没让断口变少，再写也是白加铜
+		if (!open.length || open.length >= left)
+			break;
+		left = open.length;
+		let ties: Array<{ pads: string[]; tracks: Board['tracks']; vias: Board['vias'] }> = [];
+		for (const name of new Set(open.map(group => group.net))) {
+			const width = plan.nets.find(item => item.net === name)?.width ?? plan.defaults.width;
+			const straight = sameLayerGroundBridges(board, name, width, board.rules?.clearance ?? plan.defaults.clearance).map(b => ({ pads: b.pads, tracks: [b.track], vias: [] }));
+			const done = new Set(straight.flatMap(t => t.pads));
+			const paths = localGroundPaths(board, plan, name).filter(p => !p.pads.some(id => done.has(id)));
+			ties = [...straight, ...paths];
+			if (ties.length)
+				break;
+		}
+		const gap = board.rules?.holeToHole ?? board.rules?.clearance ?? plan.defaults.clearance;
+		const placed: Board['vias'] = [];
+		ties = ties.filter((tie) => {
+			if (tie.vias.some(v => placed.some(w => Math.hypot(v.x - w.x, v.y - w.y) < (v.drill + w.drill) / 2 + gap)))
+				return false;
+			placed.push(...tie.vias);
+			return true;
+		});
+		if (!ties.length)
+			break;
+		const draft = draftOf({ tracks: ties.flatMap(t => t.tracks), vias: ties.flatMap(t => t.vias) }, board.layerIds, []);
+		let rebuilt = false;
+		const pads = ties.map(t => t.pads.join(' ')).join(zh ? '、' : ', ');
+		const written = await draw(ctx, 'drawRouting', [zh ? `把旁边打不下孔的地焊盘就近接到主地铜：${pads}（${draft.tracks.length} 段线、${draft.vias.length} 个过孔），不动已有走线` : `Tie ground pads with no room for a via to main copper: ${pads} (${draft.tracks.length} tracks, ${draft.vias.length} vias), existing routing untouched`], async () => {
+			rebuilt = !!(await ctx.workspace.host.drawRouting!(draft)).pours;
+		});
+		if (!written.applied)
+			return { ...stitched, ...tied && { localTies: tied }, ...written };
+		tied += ties.length;
+		if (!rebuilt)
+			return { ...stitched, localTies: tied, note: 'Rebuild copper pours (Shift+B) before checking the remaining pads.' };
+	}
+	if (!tied)
+		return stitched;
+	const added = 'stitchVias' in stitched ? stitched.stitchVias : undefined;
+	const last = await stitchGround(ctx, true, net, true);
+	const vias = (added ?? 0) + ('stitchVias' in last ? last.stitchVias ?? 0 : 0);
+	return { ...last, ...vias && { stitchVias: vias }, localTies: tied };
+}
+
+/** 还差几根以内才值得一根根救 */
+const RESCUE_NETS = 4;
+const SHORT_NET_PADS = 6;
+const SHORT_SPAN = 12;
+const RESCUE_ASIDE = 12;
+
+async function rescueOpen(ctx: ToolContext, board: Board, plan: RoutingPlan, task: RouteTask, from: Finished, rounds: string[]): Promise<Finished> {
+	let done = from;
+	const pads = (net: string) => board.components.flatMap(c => c.pads.filter(p => p.net === net));
+	if (done.check.open.length > RESCUE_NETS)
+		return done;
+	const tried = new Set<string>();
+	for (;;) {
+		const net = done.check.open.find(n => !tried.has(n));
+		if (!net || tried.size >= RESCUE_NETS)
+			return done;
+		tried.add(net);
+		const ends = pads(net);
+		if (ends.length > SHORT_NET_PADS)
+			continue;
+		let last = '';
+		for (const reach of [1.5, 3.5]) {
+			const span = Math.hypot(Math.max(...ends.map(p => p.x)) - Math.min(...ends.map(p => p.x)), Math.max(...ends.map(p => p.y)) - Math.min(...ends.map(p => p.y)));
+			const spots = [...ends, ...span < SHORT_SPAN ? [{ x: ends.reduce((s, p) => s + p.x, 0) / ends.length, y: ends.reduce((s, p) => s + p.y, 0) / ends.length, width: span / 2, height: span / 2 }] : []];
+			const near = new Map<string, number>();
+			for (const t of done.out.tracks) {
+				const d = Math.min(...spots.map(p => segmentDistance(p.x, p.y, t) - Math.max(p.width, p.height) / 2));
+				if (d < reach && d < (near.get(t.net!) ?? Infinity))
+					near.set(t.net!, d);
+			}
+			const aside = [...near].filter(([other]) => other !== net && task.nets.includes(other) && pads(other).length <= SHORT_NET_PADS && !task.preferFullWidth?.includes(other)).sort((a, b) => a[1] - b[1]).slice(0, RESCUE_ASIDE).map(([other]) => other);
+			// 请让路的还是那几根，再试也一样
+			if (aside.join() === last)
+				break;
+			last = aside.join();
+			const repair = planRepair(board, task, plan, done.out, { ...done.check, open: [net, ...aside], violations: [], belowCurrentMinimum: [] });
+			if (!repair)
+				break;
+			const again = await ctx.workspace.host.route!({ ...repair.task, strategy: { ...repair.task.strategy, order: [net] } });
+			const next = again.out && finish(board, task, plan, mergeRepair(repair, again.out));
+			const better = !!next && faults(next.check) < faults(done.check);
+			rounds.push(`${net} first, ${aside.length} short nets around it again: ${better ? `connected${next.check.open.length ? `, ${next.check.open.join(', ')} left` : ''}` : 'no better'}`);
+			if (better) {
+				done = next;
+				break;
+			}
+		}
+	}
+}
+
+export async function routeAndRepair(ctx: ToolContext, board: Board, plan: RoutingPlan, task: RouteTask, oddAnglesOk = false): Promise<{ done: Finished; rounds: string[] } | { done?: undefined; error: string }> {
 	const host = ctx.workspace.host;
 	const first = await host.route!(task);
 	if (!first.out)
@@ -1318,7 +1503,7 @@ async function routeAndRepair(ctx: ToolContext, board: Board, plan: RoutingPlan,
 	let done = finish(board, task, plan, first.out);
 	const rounds: string[] = [];
 	for (;;) {
-		const repair = planRepair(board, task, plan, done.out, done.check, done.angles);
+		const repair = planRepair(board, task, plan, done.out, done.check, oddAnglesOk ? [] : done.angles);
 		if (!repair)
 			break;
 		const again = await host.route!(repair.task);
@@ -1327,13 +1512,14 @@ async function routeAndRepair(ctx: ToolContext, board: Board, plan: RoutingPlan,
 			break;
 		}
 		const next = finish(board, task, plan, mergeRepair(repair, again.out));
-		const previousIssues = faults(done.check) + done.angles.length;
-		const nextIssues = faults(next.check) + next.angles.length;
+		const issues = (f: Finished) => faults(f.check) + (oddAnglesOk ? 0 : f.angles.length);
+		const [previousIssues, nextIssues] = [issues(done), issues(next)];
 		rounds.push(`rerouted ${[...repair.reasons.keys()].join(', ')}: problems ${previousIssues} -> ${nextIssues}`);
 		if (nextIssues >= previousIssues || next.check.open.length > done.check.open.length)
 			break;
 		done = next;
 	}
+	done = await rescueOpen(ctx, board, plan, task, done, rounds);
 	const preferred = new Set(task.preferFullWidth);
 	const narrow = done.check.narrow.filter(net => preferred.has(net.net));
 	if (narrow.length) {
@@ -1353,7 +1539,7 @@ async function routeAndRepair(ctx: ToolContext, board: Board, plan: RoutingPlan,
 			const improves = alternate && typeof nextNarrowLength === 'number'
 				&& alternate.check.open.every(net => done.check.open.includes(net))
 				&& alternate.check.violations.length <= done.check.violations.length
-				&& alternate.angles.length <= done.angles.length
+				&& (oddAnglesOk || alternate.angles.length <= done.angles.length)
 				&& faults(alternate.check) <= faults(done.check)
 				&& nextNarrowLength < currentNarrowLength - 1e-3;
 			rounds.push(`full-width retry for ${nets.join(', ')}: ${improves ? 'reduced narrowed length' : 'no better route'}`);
@@ -1392,14 +1578,17 @@ function describeRouting(board: Board, task: RouteTask, plan: RoutingPlan, done:
 	const length = (o: RouteOutput) => o.tracks.reduce((s, t) => s + Math.hypot(t.x2 - t.x1, t.y2 - t.y1), 0);
 	const pinches = routingPinches(board, task, plan, done.out);
 	const notes = [...plan.assumed, ...task.notes];
+	// 和别的工具一样，从板框左下角量
+	const spot = (v: { x: number; y: number }) => `(${mm(v.x - (board.outline?.[0] ?? 0))}, ${mm(v.y - (board.outline?.[1] ?? 0))})`;
 	return {
 		routed: `${check.routed}/${check.total} nets`,
 		...check.open.length && { open: check.open },
-		...check.violations.length && { clearance: check.violations.slice(0, 20).map(v => `${v.nets.join(' / ')} ${mm(v.gap)}mm apart at (${mm(v.x)}, ${mm(v.y)}), need ${mm(task.clearance)}`) },
+		...check.violations.length && { clearance: check.violations.slice(0, 20).map(v => `${v.nets.join(' / ')} ${mm(v.gap)}mm apart at ${spot(v)}, need ${mm(task.clearance)}`) },
 		...check.violations.length > 20 && { moreClearance: check.violations.length - 20 },
 		...done.angles.length && { nonStandardAngles: done.angles.slice(0, 20).map(issue => ({ ...issue, x: mm(issue.x - (board.outline?.[0] ?? 0)), y: mm(issue.y - (board.outline?.[1] ?? 0)) })) },
-		...check.preexisting.length && { atOverlappingPads: `${check.preexisting.length} spots where pads of different nets already overlap on the board` },
+		...check.preexisting.length && { atOverlappingPads: { count: check.preexisting.length, note: 'Pads here already sit closer than the clearance rule, usually inside one fine-pitch footprint; rerouting cannot change it. Native DRC decides whether it matters.', spots: check.preexisting.slice(0, 8).map(v => `${v.nets.join(' / ')} at ${spot(v)}`) } },
 		...check.narrow.length && { narrowed: check.narrow.map(net => `${net.net} down to ${mm(net.width)}mm (planned ${mm(net.planned)}mm, ${mm(net.length)}mm narrowed)`) },
+		...powerWidths(plan, out),
 		...pinches.length && {
 			powerPinches: pinches,
 			widthRecovery: 'Inspect the marked sections before applying. Try a waypoint around the identified obstacle, reroute the blocking net with the supply net, or compare a local placement move. Keep the current-carrying minimum.',
@@ -1411,6 +1600,17 @@ function describeRouting(board: Board, task: RouteTask, plan: RoutingPlan, done:
 		...rounds.length && { repair: rounds },
 		...notes.length && { notes },
 	};
+}
+
+function powerWidths(plan: RoutingPlan, out: RouteOutput) {
+	const rows = plan.nets.flatMap((n) => {
+		const mine = out.tracks.filter(t => t.net === n.net);
+		if (n.minWidth === undefined || !mine.length)
+			return [];
+		const narrowest = Math.min(...mine.map(t => t.width));
+		return [{ net: n.net, narrowestMm: mm(narrowest), neededForCurrentMm: mm(n.minWidth), enough: narrowest >= n.minWidth - 1e-3, basis: n.why }];
+	});
+	return rows.length ? { currentWidths: rows, currentWidthsNote: 'enough: true means every segment carries the net\'s estimated current (10°C rise); narrowed sections of that net are then a voltage-drop question, not a safety one.' } : {};
 }
 
 export function boardWithPreviewLayers(board: Board, count: CopperLayerCount): Board {
