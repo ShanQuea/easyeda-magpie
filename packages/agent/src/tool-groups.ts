@@ -1,12 +1,24 @@
 import type { ChatMessage } from './llm';
 import type { Tool } from './tools';
 
-export type ToolGroup = 'core' | 'schematic-edit' | 'layout' | 'routing' | 'copper-edit' | 'measure' | 'datasheet' | 'manufacturing' | 'calc';
+export type ToolGroup = 'core' | 'bricks' | 'community' | 'shape' | 'schematic-edit' | 'layout' | 'routing' | 'copper-edit' | 'measure' | 'datasheet' | 'manufacturing' | 'calc';
 
 export const TOOL_GROUPS: Record<ToolGroup, { when: string; tools: string[] }> = {
 	'core': {
 		when: 'always loaded: reading the design, parts, guides, questions, plan and memory',
-		tools: ['review_design', 'get_component', 'get_net', 'search_parts', 'get_board', 'get_layout', 'read_guide', 'ask_user', 'locate', 'apply_fix', 'load_tools', 'update_plan', 'remember', 'switch_board'],
+		tools: ['review_design', 'get_component', 'get_net', 'search_parts', 'get_board', 'get_layout', 'read_guide', 'ask_user', 'locate', 'apply_fix', 'load_tools', 'update_plan', 'remember', 'switch_board', 'design_gift'],
+	},
+	'bricks': {
+		when: 'building a new board from verified circuit bricks (USB-C power, regulators, MCU, LEDs, buttons, displays, sensors) and trying it out in a browser simulator before it is made: the most reliable way to create a design, especially for beginners',
+		tools: ['find_bricks', 'get_brick', 'plan_bricks', 'draw_bricks', 'make_board', 'adjust_board', 'new_brick', 'check_brick', 'verify_bricks', 'simulate_board', 'play_on_phone'],
+	},
+	'community': {
+		when: 'the online brick community: finding and installing circuits other people made, sharing the user\'s own, confirming on a real board that one works',
+		tools: ['find_community_bricks', 'install_brick', 'share_brick', 'brick_self_test', 'report_build', 'review_community'],
+	},
+	'shape': {
+		when: 'shaped boards: a heart, star, cloud, cat or a traced picture as the board outline, LEDs in a ring along the edge, pictures on the silkscreen',
+		tools: ['preview_shape', 'set_shape_outline', 'place_along_outline', 'add_silkscreen_image'],
 	},
 	'schematic-edit': {
 		when: 'drawing blocks and editing the schematic, then syncing it to the PCB',

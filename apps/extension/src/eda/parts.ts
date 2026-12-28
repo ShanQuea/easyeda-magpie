@@ -1,9 +1,13 @@
 // 器件库搜索和原位换料
 import type { PartCandidate, PartQuery } from '@jlc-magpie/agent';
 import type { PartClass } from '@jlc-magpie/model';
+import type { NetlistJson } from './netlist';
 import { comparePartCandidates, partLifecycle } from '@jlc-magpie/agent';
+import { snapSchematic } from './block-layout';
 import { locate } from './locate';
-import { partIn, waitForNetlist } from './netlist';
+import { log } from './log';
+import { modifyComponent } from './modify';
+import { netlistText, partIn, waitForNetlist } from './netlist';
 
 // ---- 搜料 ----
 
@@ -82,10 +86,26 @@ function partClass(raw: string | undefined): PartClass {
 	return /extended|扩展/i.test(raw) ? 'extended' : 'unknown';
 }
 
-export async function deviceByLcsc(lcsc: string): Promise<ILIB_DeviceSearchItem | undefined> {
-	const system = await eda.lib_LibrariesList.getSystemLibraryUuid();
-	const found = (await eda.lib_Device.search(lcsc)).filter(d => d.otherProperty?.['Supplier Part'] === lcsc);
-	const fallback = await eda.lib_Device.getByLcscIds(lcsc, undefined, false);
+const devices = new Map<string, Promise<ILIB_DeviceSearchItem | undefined>>();
+
+export function deviceByLcsc(lcsc: string): Promise<ILIB_DeviceSearchItem | undefined> {
+	let device = devices.get(lcsc);
+	if (!device) {
+		device = findDevice(lcsc);
+		devices.set(lcsc, device);
+		// 没找到、断网的不记，下次再查
+		device.then(d => d || devices.delete(lcsc), () => devices.delete(lcsc));
+	}
+	return device;
+}
+
+async function findDevice(lcsc: string): Promise<ILIB_DeviceSearchItem | undefined> {
+	const [system, all, fallback] = await Promise.all([
+		eda.lib_LibrariesList.getSystemLibraryUuid(),
+		eda.lib_Device.search(lcsc),
+		eda.lib_Device.getByLcscIds(lcsc, undefined, false),
+	]);
+	const found = all.filter(d => d.otherProperty?.['Supplier Part'] === lcsc);
 	return [...found.filter(d => d.libraryUuid === system), ...found, ...fallback ? [fallback] : []]
 		.find(d => d.footprintUuid && d.otherProperty?.['Supplier Part'] === lcsc);
 }
@@ -107,36 +127,93 @@ export async function replacePart(ref: string, lcsc: string): Promise<void> {
 		throw new Error(`器件库里没有带封装的 ${lcsc}`);
 
 	const before = await pinPositions(old.getState_PrimitiveId());
-	let created: ISCH_PrimitiveComponent | undefined;
-	for (const turn of [0, 180]) {
+	const put = async (what: ILIB_DeviceSearchItem, turn = 0, [dx, dy]: Point = [0, 0]): Promise<ISCH_PrimitiveComponent> => {
 		const placed = await eda.sch_PrimitiveComponent.create(
-			device,
-			old.getState_X(),
-			old.getState_Y(),
+			what,
+			old.getState_X() + dx,
+			old.getState_Y() + dy,
 			undefined,
 			(old.getState_Rotation() + turn) % 360,
 			old.getState_Mirror(),
 			old.getState_AddIntoBom(),
 			old.getState_AddIntoPcb(),
 		);
-		if (!placed)
-			throw new Error(`放置 ${lcsc} 失败`);
-		if (samePins(before, await pinPositions(placed.getState_PrimitiveId()))) {
-			created = placed;
+		// 接口说放好了不算数，图上真有才算
+		if (!placed || !await onSheet(placed.getState_PrimitiveId()))
+			throw new Error('嘉立创没把器件放到图上');
+		return placed;
+	};
+	let best: { turn: number; plan: Bridge } | undefined;
+	for (const turn of [0, 180]) {
+		const placed = await put(device, turn);
+		const after = await pinPositions(placed.getState_PrimitiveId());
+		await eda.sch_PrimitiveComponent.delete(placed).catch(() => false);
+		if (samePins(before, after)) {
+			best = { turn, plan: { shift: [0, 0], wires: [] } };
 			break;
 		}
-		await eda.sch_PrimitiveComponent.delete(placed);
+		const plan = bridgePins(before, after);
+		if (plan && (!best || bridgeLength(plan) < bridgeLength(best.plan)))
+			best = { turn, plan };
 	}
-	if (!created)
-		throw new Error(`${lcsc} 的符号引脚位置和 ${ref} 对不上，为免断线没有替换，请手动换`);
+	if (!best)
+		throw new Error(`${lcsc} 的符号引脚和 ${ref} 对不上（脚号或排布不同），为免断线没有替换。请用 add_part 放新件、按原网络接线，再 delete_parts 删 ${ref}`);
 
+	const { props, nets } = await wiringOf(ref);
+	// 换坏了要能放回去：先确认旧料还拿得到
+	const original = props['Supplier Part'] ? await deviceByLcsc(props['Supplier Part']) : undefined;
+	if (!original)
+		throw new Error(`器件库里找不到 ${ref} 现在用的料，换坏了放不回去，没有替换`);
 	const uniqueId = old.getState_UniqueId();
+	const identity = { designator: ref, ...uniqueId && { uniqueId } };
+	const bridges: ISCH_PrimitiveWire[] = [];
+	let created: ISCH_PrimitiveComponent | undefined;
 	await eda.sch_PrimitiveComponent.delete(old);
-	await eda.sch_PrimitiveComponent.modify(created, { designator: ref, ...uniqueId && { uniqueId } });
-	await waitForNetlist(n => partIn(n, ref)?.props['Supplier Part'] === lcsc);
+	try {
+		created = await put(device, best.turn, best.plan.shift);
+		await modifyComponent(created, identity);
+		for (const [a, b] of best.plan.wires) {
+			if (!nets[a.number])
+				continue;
+			const wire = await eda.sch_PrimitiveWire.create([...a.at, ...b]);
+			if (!wire)
+				throw new Error('补线失败');
+			bridges.push(wire);
+		}
+		const swapped = (n: NetlistJson) => {
+			const now = partIn(n, ref);
+			return now?.props['Supplier Part'] === lcsc && sameWiring(nets, now.pinInfoMap);
+		};
+		if (!await waitForNetlist(swapped))
+			throw new Error('换完接线对不上');
+	}
+	catch (error) {
+		const why = error instanceof Error ? error.message : String(error);
+		log(`replacePart ${ref}: ${why}; putting ${props['Supplier Part']} back`);
+		if (bridges.length)
+			await eda.sch_PrimitiveWire.delete(bridges).catch(() => false);
+		if (created)
+			await eda.sch_PrimitiveComponent.delete(created).catch(() => false);
+		try {
+			await modifyComponent(await put(original), identity);
+		}
+		catch {
+			throw new Error(`换料失败（${why}），而且 ${ref}（${props['Supplier Part']}）没能放回去，请撤销到换料之前`);
+		}
+		throw new Error(`${ref} 换成 ${lcsc} 没成功（${why}），已经放回原来那颗。要换请用 add_part 放新件、按原网络接线，再 delete_parts 删 ${ref}`);
+	}
 }
 
-async function pinPositions(primitiveId: string): Promise<Map<string, [number, number]>> {
+async function onSheet(id: string): Promise<boolean> {
+	for (let i = 0; i < 6; i++) {
+		if ((await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, false)).some(c => c.getState_PrimitiveId() === id))
+			return true;
+		await new Promise(resolve => setTimeout(resolve, 200));
+	}
+	return false;
+}
+
+async function pinPositions(primitiveId: string): Promise<Map<string, Point>> {
 	const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primitiveId) ?? [];
 	return new Map(pins.map(p => [p.getState_PinNumber(), [p.getState_X(), p.getState_Y()]]));
 }
@@ -148,6 +225,66 @@ function samePins(a: Map<string, [number, number]>, b: Map<string, [number, numb
 		const other = b.get(number);
 		if (!other || Math.abs(other[0] - x) > 0.01 || Math.abs(other[1] - y) > 0.01)
 			return false;
+	}
+	return true;
+}
+
+type Point = [number, number];
+
+export interface Bridge { shift: Point; wires: Array<[{ number: string; at: Point }, Point]> }
+
+export function bridgePins(before: Map<string, Point>, after: Map<string, Point>): Bridge | undefined {
+	if (!before.size || before.size !== after.size || [...before.keys()].some(k => !after.has(k)))
+		return undefined;
+	const deltas = [...before].map(([number, [x, y]]) => {
+		const [nx, ny] = after.get(number)!;
+		return { number, at: [x, y] as Point, d: [x - nx, y - ny] as Point };
+	});
+	const shift: Point = [0, 1].map(i => snapSchematic(deltas.reduce((s, d) => s + d.d[i]!, 0) / deltas.length)) as Point;
+	const wires: Bridge['wires'] = [];
+	for (const { number, at, d } of deltas) {
+		const r: Point = [d[0] - shift[0], d[1] - shift[1]];
+		if (Math.abs(r[0]) < 0.01 && Math.abs(r[1]) < 0.01)
+			continue;
+		if (Math.abs(r[0]) > 0.01 && Math.abs(r[1]) > 0.01)
+			return undefined;
+		wires.push([{ number, at }, [at[0] - r[0], at[1] - r[1]]]);
+	}
+	return { shift, wires };
+}
+
+export function bridgeLength(plan: Bridge): number {
+	return plan.wires.reduce((s, [{ at }, [x, y]]) => s + Math.abs(at[0] - x) + Math.abs(at[1] - y), 0);
+}
+
+async function wiringOf(ref: string): Promise<{ props: Record<string, string>; nets: Record<string, string> }> {
+	const text = await netlistText();
+	const part = text ? partIn(JSON.parse(text) as NetlistJson, ref) : undefined;
+	if (!part)
+		throw new Error(`网表里没读到 ${ref}，没有替换`);
+	return { props: part.props, nets: Object.fromEntries(Object.entries(part.pinInfoMap ?? {}).map(([k, v]) => [k, v.net])) };
+}
+
+export function sameWiring(old: Record<string, string>, now: Record<string, { net: string }> | undefined): boolean {
+	if (!now)
+		return false;
+	const renumbered = new Map<string, string>();
+	for (const [pin, net] of Object.entries(old)) {
+		const got = now[pin]?.net ?? '';
+		if (!net.startsWith('$')) {
+			if (got !== net)
+				return false;
+			continue;
+		}
+		const seen = renumbered.get(net);
+		if (seen === undefined) {
+			if (!got || [...renumbered.values()].includes(got) || Object.values(old).includes(got))
+				return false;
+			renumbered.set(net, got);
+		}
+		else if (seen !== got) {
+			return false;
+		}
 	}
 	return true;
 }

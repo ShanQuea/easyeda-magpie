@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { log, timed } from './log';
 import { netlistText, openSchematic } from './netlist';
 import { forgetProject } from './project';
+import { removeConfirmed } from './remove';
 
 export async function moveParts(moves: PartMove[]): Promise<{ missing: string[] }> {
 	return editCopper(async () => {
@@ -33,12 +34,12 @@ export async function moveParts(moves: PartMove[]): Promise<{ missing: string[] 
 export async function drawRouting(draft: RoutingDraft): Promise<{ tracks: number; vias: number; pours?: number }> {
 	return editCopper(async () => {
 		for (const net of draft.remove) {
-			const lines = await eda.pcb_PrimitiveLine.getAllPrimitiveId(net);
-			if (lines.length)
-				await eda.pcb_PrimitiveLine.delete(lines);
-			const vias = await eda.pcb_PrimitiveVia.getAllPrimitiveId(net);
-			if (vias.length)
-				await eda.pcb_PrimitiveVia.delete(vias);
+			const left = [
+				...await removeConfirmed(eda.pcb_PrimitiveLine, await eda.pcb_PrimitiveLine.getAllPrimitiveId(net), () => eda.pcb_PrimitiveLine.getAllPrimitiveId(net), `${net} 的走线`),
+				...await removeConfirmed(eda.pcb_PrimitiveVia, await eda.pcb_PrimitiveVia.getAllPrimitiveId(net), () => eda.pcb_PrimitiveVia.getAllPrimitiveId(net), `${net} 的过孔`),
+			];
+			if (left.length)
+				throw new Error(`${net} 原来的 ${left.length} 段走线/过孔删不掉，没有重画`);
 		}
 		let tracks = 0;
 		let vias = 0;
@@ -81,22 +82,24 @@ export async function patchTrack(id: string, original: RoutingDraft['tracks'][nu
 			|| path.slice(1).some(([x, y], i) => Math.hypot(x - path[i]![0], y - path[i]![1]) < 0.002)) {
 			throw new Error('Track patch must consist of nonzero local segments');
 		}
+		const [net, layer, width] = [live.getState_Net(), live.getState_Layer(), live.getState_LineWidth()];
+		if (!await api.delete(id))
+			throw new Error(`EasyEDA did not confirm removal of track ${id}`);
 		const ids: string[] = [];
 		try {
 			for (let i = 1; i < path.length; i++) {
 				const [x1, y1] = path[i - 1]!;
 				const [x2, y2] = path[i]!;
-				const line = await api.create(live.getState_Net(), live.getState_Layer(), x1, y1, x2, y2, live.getState_LineWidth(), false);
+				const line = await api.create(net, layer, x1, y1, x2, y2, width, false);
 				if (!line || line.getState_PrimitiveId() === id || ids.includes(line.getState_PrimitiveId()))
 					throw new Error('EasyEDA did not create a distinct replacement segment');
 				ids.push(line.getState_PrimitiveId());
 			}
-			if (!await api.delete(id))
-				throw new Error(`EasyEDA did not confirm removal of track ${id}`);
 		}
 		catch (error) {
-			const oldStillPresent = await api.get(id).then(Boolean, () => undefined);
-			if (ids.length && (!oldStillPresent || !await api.delete(ids).catch(() => false)))
+			const cleared = !ids.length || await api.delete(ids).catch(() => false);
+			const restored = await api.create(net, layer, start[0], start[1], end[0], end[1], width, false).catch(() => undefined);
+			if (!cleared || !restored)
 				throw new Error(`${String(error)}. Check the live PCB before changing these tracks again.`);
 			throw error;
 		}
@@ -330,6 +333,8 @@ function closedPolygonSource(box: [number, number, number, number], vertices?: A
 	return [x1, y1, 'L', x2, y1, x2, y2, x1, y2, x1, y1];
 }
 
+const POUR_LINE = 6;
+
 export async function pourNet(net: string, layers: number[], box: [number, number, number, number], replace = true, polygonPoints?: Array<[number, number]>): Promise<{ pours: number; rebuilt: boolean }> {
 	return editCopper(async () => {
 		const selected = new Set(layers);
@@ -340,7 +345,7 @@ export async function pourNet(net: string, layers: number[], box: [number, numbe
 		try {
 			for (const layer of selected) {
 				const polygon = eda.pcb_MathPolygon.createPolygon(polySource);
-				const pour = polygon && await timed(`pour ${net}@${layer}`, eda.pcb_PrimitivePour.create(net, layer as never, polygon, 'solid' as never, false), 60_000);
+				const pour = polygon && await timed(`pour ${net}@${layer}`, eda.pcb_PrimitivePour.create(net, layer as never, polygon, 'solid' as never, false, undefined, undefined, POUR_LINE), 60_000);
 				if (!pour)
 					throw new Error(`${net} 在第 ${layer} 层的铺铜没铺上`);
 				made.push(pour);
@@ -395,7 +400,7 @@ export async function deleteTracks(items: Array<{ id: string; net?: string }>): 
 	});
 }
 
-export async function deleteCopper(filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean }): Promise<{ tracks: number; vias: number }> {
+export async function deleteCopper(filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean }): Promise<{ tracks: number; vias: number; keepouts?: number }> {
 	return editCopper(async () => {
 		const inBox = (x: number, y: number) => !filter.box || (x >= filter.box[0] && x <= filter.box[2] && y >= filter.box[1] && y <= filter.box[3]);
 		const crosses = (x1: number, y1: number, x2: number, y2: number) => {
@@ -411,21 +416,30 @@ export async function deleteCopper(filter: { nets?: string[]; box?: [number, num
 		const ofNet = (net: string | undefined) => !filter.nets?.length || (!!net && filter.nets.includes(net));
 		const lines = filter.tracks ? (await eda.pcb_PrimitiveLine.getAll()).filter(l => ofNet(l.getState_Net()) && crosses(l.getState_StartX(), l.getState_StartY(), l.getState_EndX(), l.getState_EndY())) : [];
 		const vias = filter.vias ? (await eda.pcb_PrimitiveVia.getAll()).filter(v => ofNet(v.getState_Net()) && inBox(v.getState_X(), v.getState_Y())) : [];
-		if (lines.length)
-			await eda.pcb_PrimitiveLine.delete(lines.map(l => l.getState_PrimitiveId()));
-		if (vias.length)
-			await eda.pcb_PrimitiveVia.delete(vias.map(v => v.getState_PrimitiveId()));
+		const regions: string[] = [];
+		for (const id of filter.keepouts && filter.box ? await eda.pcb_PrimitiveRegion.getAllPrimitiveId() : []) {
+			const at = await eda.pcb_Primitive.getPrimitivesBBox([id]);
+			if (at && at.minX < filter.box![2] && at.maxX > filter.box![0] && at.minY < filter.box![3] && at.maxY > filter.box![1])
+				regions.push(id);
+		}
+		const left = [
+			...await removeConfirmed(eda.pcb_PrimitiveRegion, regions, () => eda.pcb_PrimitiveRegion.getAllPrimitiveId(), '禁止区'),
+			...await removeConfirmed(eda.pcb_PrimitiveLine, lines.map(l => l.getState_PrimitiveId()), () => eda.pcb_PrimitiveLine.getAllPrimitiveId(), '走线'),
+			...await removeConfirmed(eda.pcb_PrimitiveVia, vias.map(v => v.getState_PrimitiveId()), () => eda.pcb_PrimitiveVia.getAllPrimitiveId(), '过孔'),
+		];
+		if (left.length)
+			throw new Error(`${left.length}/${lines.length + vias.length + regions.length} 个走线/过孔/禁止区删不掉（重试过）`);
 		const pours = await eda.pcb_PrimitivePour.getAll().catch(() => []);
 		if (pours.length)
 			await rebuild(pours as never);
-		log(`deleted ${lines.length} tracks, ${vias.length} vias`);
-		return { tracks: lines.length, vias: vias.length };
+		log(`deleted ${lines.length} tracks, ${vias.length} vias, ${regions.length} keepouts`);
+		return { tracks: lines.length, vias: vias.length, ...filter.keepouts && { keepouts: regions.length } };
 	});
 }
 
 export async function export3d(): Promise<{ obj: string; mtl?: string }> {
 	return onBoardPcb(async () => {
-		const file = await timed('export3d', eda.pcb_ManufactureData.get3DFile('magpie', 'obj', ['Component Model'], 'Outfit', true), 3 * 60_000);
+		const file = await timed('export3d', eda.pcb_ManufactureData.get3DFile('magpie', 'obj', ['Component Model', 'Silkscreen'], 'Outfit', true), 3 * 60_000);
 		if (!file)
 			throw new Error('嘉立创没导出 3D 模型');
 		const bytes = new Uint8Array(await file.arrayBuffer());
