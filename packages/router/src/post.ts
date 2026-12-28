@@ -1,7 +1,9 @@
 export type { RouteCheck, Violation } from './check';
-export { checkRouting, withRouting } from './check';
+export { atNarrowPad, checkRouting, NECK_REACH, withRouting } from './check';
 export type { RawTrace, RouteOutput } from './convert';
 export { convert } from './convert';
+export type { GroundPath, GroundPathOptions } from './ground-path';
+export { groundPaths } from './ground-path';
 export type { OctilinearResult } from './octilinear';
 export { octilinear } from './octilinear';
 export type { PourCheck, PourGroup } from './pours';

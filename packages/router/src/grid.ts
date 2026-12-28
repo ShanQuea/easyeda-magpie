@@ -2,6 +2,7 @@ import type { RouteOutput } from './convert';
 import type { StitchPad } from './pours';
 import type { RouteProgress } from './run';
 import type { RouteTask, SrjObstacle, SrjPoint } from './task';
+import { NECK_REACH } from './check';
 import { inRings } from './pours';
 
 const DIRS: Array<[number, number]> = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
@@ -10,7 +11,18 @@ const VIA_FACTOR_STEP = 4;
 const VIA_FACTOR_MAX = 64;
 const DIAGONAL = 3;
 const AGAINST = (1 + DIAGONAL) / 2;
-const MAX_RIPS = 6;
+const MAX_RIPS = 8;
+const NECK_SLIM = 0.7;
+const VIA_RETRIES = 6;
+const YIELD_RIPS = 3;
+const RIP_COST = 2;
+const FIGHT_COST = 0.5;
+const POCKET_CELLS = 6000;
+const VIA_REACH = 2;
+const OPEN_REACH = 8;
+const POUR_GAP = 0.254;
+const POUR_NECK = 0.15;
+const TIDY_FACTOR = 3;
 const SAME_LAYER_LENGTH_RATIO = 1.25;
 const SAME_LAYER_EXTRA_MM = 6;
 const SAME_LAYER_EXTRA_BENDS = 2;
@@ -24,9 +36,23 @@ interface Route {
 	vias: number[];
 	paths: Array<Array<{ layer: number; cell: number }>>;
 	shapes: number[];
-	stubs: Array<{ layer: number; cell: number; at: [number, number] }>;
+	stubs: Stub[];
 }
+interface Stub { layer: number; cell: number; at: [number, number]; room: number }
 interface Cu { net: number; rect: boolean; x1: number; y1: number; x2: number; y2: number; r: number; fixed: boolean; alive: boolean; via?: boolean }
+
+interface Work {
+	g: Float64Array;
+	from: Int32Array;
+	dir: Int8Array;
+	closed: Uint8Array;
+	seen: Float32Array;
+	via: Float32Array;
+	edge: Float32Array;
+	/** 这次碰过哪些格 */
+	reached: Int32Array;
+	looked: Int32Array;
+}
 
 export class GridRun {
 	readonly pitch: number;
@@ -37,18 +63,38 @@ export class GridRun {
 	private readonly layerNames: string[];
 	private readonly netNames: string[] = [''];
 	private readonly own: Int32Array[];
+	private readonly fights: Uint16Array[];
 	private readonly cu: Cu[] = [];
-	private readonly buckets: Array<Map<number, number[]>>;
+	private readonly buckets: Array<Array<number[] | undefined>>;
+	private readonly bx: number;
+	private readonly by: number;
+	private readonly bnx: number;
+	private readonly bny: number;
+	private readonly work: Work;
 	private readonly bucket: number;
 	private readonly routes = new Map<number, Route>();
 	/** 铺铜网络焊盘的缝合线和过孔，固定不拆 */
 	private readonly stitches: Route[] = [];
 	private stitchPads: Pad[] = [];
+	private guard: Pad[] = [];
+	/** 正在重布给过孔让路的线 */
+	private yielding = false;
+	private tidyQueue?: number[];
+	private tidied = false;
+	/** 正在理线：过孔加贵，不挤别人、不收窄 */
+	private tidying = false;
 	private readonly queue: number[];
 	private readonly rips = new Map<number, number>();
 	private readonly failed = new Set<number>();
 	private readonly halfWidth = new Map<number, number>();
 	private readonly minHalf = new Map<number, number>();
+	/** 正在布的这根线已经打下的过孔（格子） */
+	private ownVias: number[] = [];
+	/** 这一次找路不许打孔的格子 */
+	private readonly noVia = new Set<number>();
+	/** 脚边那一小截已经再收细过的网络 */
+	private readonly slim = new Set<number>();
+	private readonly necks = new Map<number, Array<{ pad: Pad; half: number }>>();
 	private readonly points = new Map<number, Pad[]>();
 	private readonly viaCost: number;
 	private readonly allowed = new Map<number, Set<number>>();
@@ -57,9 +103,16 @@ export class GridRun {
 	private readonly waypoints = new Map<number, Pad[]>();
 	private readonly keepouts: Array<{ box: [number, number, number, number]; layers: Set<number>; nets?: Set<number> }> = [];
 	private readonly avoid: Array<{ box: [number, number, number, number]; layer: number; except: Set<number>; pins: Map<number, Array<[number, number]>>; escape: number }> = [];
-	private readonly against: Array<'x' | 'y' | undefined>;
+	private against: Array<'x' | 'y' | undefined>;
 	private readonly turnCost: number[];
 	private readonly layerCost: number[];
+	private anyRip = false;
+	private readonly hopeless = new Set<number>();
+	private readonly order: number[];
+	private readonly planHalf: Map<number, number>;
+	/** 换过层方向、从头重来过一遍 */
+	private retried = false;
+	private best?: { routes: Map<number, Route>; failed: Set<number>; halfWidth: Map<number, number>; stitches: number };
 	private started = 0;
 	private spent = 0;
 	stopped = false;
@@ -81,8 +134,24 @@ export class GridRun {
 		const n = this.nx * this.ny;
 		const L = this.layerNames.length;
 		this.own = Array.from({ length: L }, () => new Int32Array(n));
-		this.buckets = Array.from({ length: L }, () => new Map());
+		this.fights = Array.from({ length: L }, () => new Uint16Array(n));
 		this.bucket = 8 * p;
+		this.bx = Math.floor(b.minX / this.bucket) - 1;
+		this.by = Math.floor(b.minY / this.bucket) - 1;
+		this.bnx = Math.floor(b.maxX / this.bucket) - this.bx + 2;
+		this.bny = Math.floor(b.maxY / this.bucket) - this.by + 2;
+		this.buckets = Array.from({ length: L }, () => Array.from({ length: this.bnx * this.bny }));
+		this.work = {
+			g: new Float64Array(n * L).fill(Infinity),
+			from: new Int32Array(n * L),
+			dir: new Int8Array(n * L),
+			closed: new Uint8Array(n * L),
+			seen: new Float32Array(n * L).fill(Number.NaN),
+			via: new Float32Array(n).fill(Number.NaN),
+			edge: new Float32Array(n * L * 4).fill(Number.NaN),
+			reached: new Int32Array(n * L),
+			looked: new Int32Array(n * L),
+		};
 
 		const idOf = new Map<string, number>();
 		const id = (name: string) => {
@@ -107,10 +176,19 @@ export class GridRun {
 		for (const c of srj.connections) {
 			const net = id(c.name);
 			this.points.set(net, c.pointsToConnect.map(pt => this.padOf(pt, net, srj.obstacles)));
+			if ((c.minTraceWidth ?? 0) <= srj.minTraceWidth)
+				continue;
+			const necks = this.points.get(net)!.flatMap((pad) => {
+				const room = Math.min(pad.rect[2] - pad.rect[0], pad.rect[3] - pad.rect[1]) / 2;
+				return room > 0 && room < c.nominalTraceWidth / 2 - 1e-6 ? [{ pad, half: Math.max(srj.minTraceWidth / 2, room) }] : [];
+			});
+			if (necks.length)
+				this.necks.set(net, necks);
 		}
 
 		this.stitchPads = task.stitch.map(st => ({ ...this.padOf({ x: st.x, y: st.y, layer: st.layer }, id(st.net), srj.obstacles), landing: st.landing }));
-		for (const pd of this.stitchPads) {
+		this.guard = (task.guard ?? []).map(st => this.padOf({ x: st.x, y: st.y, layer: st.layer }, id(st.net), srj.obstacles));
+		for (const pd of [...this.stitchPads, ...this.guard]) {
 			if (!this.halfWidth.has(pd.net))
 				this.halfWidth.set(pd.net, srj.nominalTraceWidth / 2);
 		}
@@ -142,9 +220,9 @@ export class GridRun {
 		}
 		this.against = this.layerNames.map(l => st.directions?.[l] === 'horizontal' ? 'y' : st.directions?.[l] === 'vertical' ? 'x' : undefined);
 
-		this.viaCost = Math.min(6, Math.max(3, 10 * task.viaDiameter));
+		this.viaCost = Math.min(8, Math.max(3, 14 * task.viaDiameter));
 		this.turnCost = [0, 2 * p, 10 * p, 55 * p, 1e9];
-		this.layerCost = this.layerNames.map((_, i) => L === 2 && task.pour.length && i === L - 1 ? 1.3 : 1);
+		this.layerCost = this.layerNames.map((_, i) => task.pour.length && i > 0 ? 1.3 : 1);
 
 		const hpwl = (net: number) => {
 			const pts = this.points.get(net)!.map(pd => pd.point);
@@ -158,10 +236,12 @@ export class GridRun {
 			return i < 0 ? Infinity : i;
 		};
 		this.queue = [...this.points.keys()].sort((a, b) => rank(a) - rank(b) || this.halfWidth.get(b)! - this.halfWidth.get(a)! || hpwl(a) - hpwl(b));
+		this.order = [...this.queue];
+		this.planHalf = new Map(this.halfWidth);
 	}
 
 	get done(): boolean {
-		return this.stopped || (!this.queue.length && !this.stitchPads.length);
+		return this.stopped || (!this.queue.length && !this.stitchPads.length && !this.guard.length && !this.yielding && this.tidied);
 	}
 
 	get error(): string | undefined {
@@ -173,8 +253,19 @@ export class GridRun {
 		this.started ||= t0;
 		while (this.stitchPads.length && !this.stopped && Date.now() - t0 < budget)
 			this.stitch(this.stitchPads.shift()!);
-		while (!this.done && Date.now() - t0 < budget)
+		while (!this.done && Date.now() - t0 < budget) {
+			if (!this.queue.length) {
+				if (!this.tidied && !this.yielding)
+					this.tidy();
+				else this.freePad();
+				continue;
+			}
 			this.routeNet(this.queue.shift()!);
+			if (this.yielding && this.failed.size > this.best!.failed.size)
+				this.freePad();
+			else if (!this.queue.length && !this.yielding)
+				this.restart();
+		}
 		this.spent += Date.now() - t0;
 		return this.progress();
 	}
@@ -188,6 +279,7 @@ export class GridRun {
 
 	stop(): void {
 		this.stopped = true;
+		this.takeBest();
 	}
 
 	sketch(limit = Infinity): Array<Array<[number, number]>> {
@@ -212,12 +304,11 @@ export class GridRun {
 		const vias: RouteOutput['vias'] = [];
 		for (const r of [...this.stitches, ...this.routes.values()]) {
 			const net = this.netNames[r.net]!;
-			const width = 2 * this.halfWidth.get(r.net)!;
 			for (const path of r.paths) {
-				for (const [layer, a, b] of runs(path)) {
+				for (const [layer, a, b, half] of this.pieces(r.net, path)) {
 					const [x1, y1] = this.xy(a);
 					const [x2, y2] = this.xy(b);
-					tracks.push({ net, layer: this.layerNames[layer] as never, x1, y1, x2, y2, width });
+					tracks.push({ net, layer: this.layerNames[layer] as never, x1, y1, x2, y2, width: 2 * half });
 				}
 			}
 			for (const st of r.stubs) {
@@ -226,6 +317,7 @@ export class GridRun {
 				const d = Math.min(Math.abs(ax - x), Math.abs(ay - y));
 				const mid: [number, number] = [x + Math.sign(ax - x) * d, y + Math.sign(ay - y) * d];
 				const layer = this.layerNames[st.layer] as never;
+				const width = 2 * Math.min(this.halfAt(r.net, st.layer, x, y, this.halfWidth.get(r.net)!), Math.max(st.room, this.task.srj.minTraceWidth / 2));
 				for (const [p, q] of [[[x, y], mid], [mid, st.at]] as Array<[[number, number], [number, number]]>) {
 					if (Math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-6)
 						tracks.push({ net, layer, x1: p[0], y1: p[1], x2: q[0], y2: q[1], width });
@@ -242,6 +334,24 @@ export class GridRun {
 	// ---- 布一个网络 ----
 
 	private routeNet(net: number): void {
+		this.ownVias = [];
+		this.routeOne(net);
+		this.ownVias = [];
+	}
+
+	private crampedVia(path: GridPoint[]): number | undefined {
+		const reach = this.task.srj.minViaHoleDiameter + this.task.holeToHole;
+		const vias = path.filter((st, i) => i > 0 && path[i - 1]!.layer !== st.layer).map(st => st.cell);
+		return vias.find((cell, i) => {
+			const [x, y] = this.xy(cell);
+			return vias.slice(i + 1).some((other) => {
+				const [ox, oy] = this.xy(other);
+				return other !== cell && Math.hypot(ox - x, oy - y) < reach - 1e-9;
+			});
+		});
+	}
+
+	private routeOne(net: number): void {
 		this.failed.delete(net);
 		const all = this.points.get(net)!;
 		const route: Route = { net, cells: [], vias: [], paths: [], shapes: [], stubs: [] };
@@ -257,9 +367,9 @@ export class GridRun {
 			const goal = via.length ? [via[0]!] : left;
 			const origin = chain ?? tree;
 			const direct = this.search(net, origin, goal, false);
-			const found = direct ? this.preferSameLayer(net, origin, goal, direct) : this.search(net, origin, goal, true);
+			const found = direct ? this.preferSameLayer(net, origin, goal, direct) : this.tidying ? undefined : this.search(net, origin, goal, true);
 			const min = this.minHalf.get(net) ?? this.task.srj.minTraceWidth / 2;
-			if (found && !this.task.preferFullWidth?.includes(this.netNames[net]!) && this.halfWidth.get(net)! > min + 1e-9) {
+			if (found && !this.tidying && !this.task.preferFullWidth?.includes(this.netNames[net]!) && this.halfWidth.get(net)! > min + 1e-9) {
 				const thin = this.search(net, origin, goal, false, min);
 				if (thin && thin.cost + this.viaCost < found.cost) {
 					this.halfWidth.set(net, min);
@@ -267,13 +377,30 @@ export class GridRun {
 					return;
 				}
 			}
+			if (!found && this.tidying) {
+				this.failed.add(net);
+				break;
+			}
 			if (!found) {
 				if (this.halfWidth.get(net)! > min + 1e-9) {
 					this.halfWidth.set(net, min);
 					this.routeNet(net);
 					return;
 				}
+				const necks = this.necks.get(net);
+				const floor = this.task.srj.minTraceWidth / 2;
+				if (necks?.some(k => k.half > floor + 1e-9) && !this.slim.has(net)) {
+					this.slim.add(net);
+					necks.forEach(k => k.half = Math.max(floor, k.half * NECK_SLIM));
+					this.halfWidth.set(net, this.planHalf.get(net)!);
+					this.routeNet(net);
+					return;
+				}
 				this.failed.add(net);
+				this.anyRip = true;
+				if (!this.search(net, origin, goal, true))
+					this.hopeless.add(net);
+				this.anyRip = false;
 				break;
 			}
 			for (const b of found.blockers)
@@ -288,14 +415,17 @@ export class GridRun {
 			const isWaypoint = (pd?: Pad) => !!pd && !!this.waypoints.get(net)?.includes(pd);
 			for (const [pd, st] of [[from, first], [pad, last]] as const) {
 				if (pd && !isWaypoint(pd))
-					route.stubs.push({ layer: st.layer, cell: st.cell, at: [(pd.rect[0] + pd.rect[2]) / 2, (pd.rect[1] + pd.rect[3]) / 2] });
+					route.stubs.push(this.stubTo(pd, st.layer, st.cell));
 			}
 			for (const [i, st] of found.path.entries()) {
 				tree.push(st);
 				route.cells.push(st);
 				const prev = found.path[i - 1];
-				if (prev && prev.layer !== st.layer && !route.vias.includes(st.cell))
+				if (prev && prev.layer !== st.layer && !route.vias.includes(st.cell)) {
 					route.vias.push(st.cell);
+					this.ownVias.push(st.cell);
+					this.layerNames.forEach((_, layer) => layer !== st.layer && layer !== prev.layer && this.layerOk(net, layer) && tree.push({ layer, cell: st.cell }));
+				}
 			}
 			// 刚连上的焊盘整块都算树上的点
 			tree.push(...this.padCells(pad!).filter(c => this.layerOk(net, c.layer)));
@@ -307,6 +437,8 @@ export class GridRun {
 			this.routeNet(net);
 			return;
 		}
+		if (blockers.size)
+			this.recordFights(net, route);
 		// 挡路的拆掉，排到后面重布
 		for (const b of blockers) {
 			this.unroute(b);
@@ -318,6 +450,76 @@ export class GridRun {
 			return;
 		this.routes.set(net, route);
 		this.mark(route, net);
+	}
+
+	private recordFights(net: number, route: Route): void {
+		const hw = this.halfWidth.get(net)!;
+		const near = this.disc(hw + this.task.clearance);
+		const hit = this.fights.map(() => new Set<number>());
+		const mark = (layer: number, cell: number, r: number) => {
+			const [x, y] = this.xy(cell);
+			if (this.own[layer]![cell] === net || this.clearAt(net, layer, x, y, r) <= 0)
+				return;
+			for (const [dx, dy] of near) {
+				const c = this.at(cell, dx, dy);
+				if (c >= 0)
+					hit[layer]!.add(c);
+			}
+		};
+		for (const st of route.cells)
+			mark(st.layer, st.cell, this.halfAt(net, st.layer, ...this.xy(st.cell), hw));
+		for (const cell of route.vias) {
+			for (let l = 0; l < hit.length; l++)
+				mark(l, cell, this.task.viaDiameter / 2);
+		}
+		for (const [l, cells] of hit.entries()) {
+			for (const c of cells)
+				this.fights[l]![c]!++;
+		}
+	}
+
+	private restart(): void {
+		const lost = [...this.failed].some(net => !this.hopeless.has(net));
+		if (!lost || this.retried || !this.against.some(Boolean)) {
+			this.takeBest();
+			return;
+		}
+		this.retried = true;
+		this.best = { routes: new Map(this.routes), failed: new Set(this.failed), halfWidth: new Map(this.halfWidth), stitches: this.stitches.length };
+		for (const net of [...this.routes.keys()])
+			this.unroute(net);
+		this.failed.clear();
+		this.rips.clear();
+		for (const layer of this.fights)
+			layer.fill(0);
+		this.against = this.against.map(axis => axis && (axis === 'x' ? 'y' : 'x'));
+		for (const [net, hw] of this.planHalf)
+			this.halfWidth.set(net, hw);
+		this.queue.push(...this.order);
+	}
+
+	private takeBest(): void {
+		const best = this.best;
+		this.best = undefined;
+		const missing = new Set([...this.failed, ...this.queue]);
+		if (!best || missing.size <= best.failed.size)
+			return;
+		for (const net of [...this.routes.keys()])
+			this.unroute(net);
+		for (const route of this.stitches.splice(best.stitches)) {
+			for (const k of route.shapes)
+				this.cu[k]!.alive = false;
+		}
+		for (const [net, hw] of best.halfWidth)
+			this.halfWidth.set(net, hw);
+		for (const [net, route] of best.routes) {
+			this.routes.set(net, route);
+			for (const k of route.shapes)
+				this.cu[k]!.alive = true;
+		}
+		this.failed.clear();
+		for (const net of best.failed)
+			this.failed.add(net);
 	}
 
 	private preferSameLayer(net: number, origin: GridPoint[], goals: Pad[], routed: PathResult): PathResult {
@@ -404,20 +606,154 @@ export class GridRun {
 		const path: Array<{ layer: number; cell: number }> = [];
 		for (let c = end; c >= 0; c = from[c]!)
 			path.unshift({ layer, cell: c });
-		const at: [number, number] = [(pad.rect[0] + pad.rect[2]) / 2, (pad.rect[1] + pad.rect[3]) / 2];
-		const route: Route = { net, cells: path, vias: [end], paths: path.length > 1 ? [path] : [], shapes: [], stubs: [{ layer, cell: path[0]!.cell, at }] };
-		this.mark(route, net);
+		this.pin({ net, cells: path, vias: [end], paths: path.length > 1 ? [path] : [], shapes: [], stubs: [this.stubTo(pad, layer, path[0]!.cell)] });
+	}
+
+	/** 铺铜焊盘的线和过孔放上去，之后不许拆 */
+	private pin(route: Route): void {
+		this.mark(route, route.net);
 		for (const k of route.shapes)
 			this.cu[k]!.fixed = true;
 		this.stitches.push(route);
 	}
 
+	private freePad(): void {
+		if (this.yielding) {
+			this.takeBest();
+			this.queue.length = 0;
+			this.yielding = false;
+			return;
+		}
+		const pad = this.guard.shift();
+		if (!pad || !this.boxedIn(pad))
+			return;
+		this.rips.clear();
+		const route = this.squeeze(pad);
+		if (!route)
+			return;
+		const blockers = new Set<number>();
+		for (const st of route.cells)
+			this.collectBlockers(pad.net, st.layer, st.cell, this.halfWidth.get(pad.net)!, blockers);
+		this.collectBlockers(pad.net, -1, route.vias[0]!, this.task.viaDiameter / 2, blockers);
+		this.best = { routes: new Map(this.routes), failed: new Set(this.failed), halfWidth: new Map(this.halfWidth), stitches: this.stitches.length };
+		for (const net of blockers)
+			this.unroute(net);
+		this.pin(route);
+		// 退到最小线宽的给它机会按计划宽度重来
+		for (const net of blockers)
+			this.halfWidth.set(net, this.planHalf.get(net)!);
+		this.queue.push(...this.order.filter(net => blockers.has(net)));
+		this.yielding = true;
+	}
+
+	private boxedIn(pad: Pad): boolean {
+		const { net } = pad;
+		const layer = pad.layers[0]!;
+		const reach = this.task.viaDiameter / 2 + this.halfWidth.get(net)!;
+		const hw = POUR_NECK / 2 + Math.max(0, POUR_GAP - this.task.clearance);
+		const vias = this.stitches.filter(r => r.net === net).flatMap(r => r.vias.map(cell => this.xy(cell)));
+		const seen = new Set(this.padCells(pad).map(st => st.cell));
+		const todo = [...seen];
+		while (todo.length) {
+			const cell = todo.pop()!;
+			const [x, y] = this.xy(cell);
+			const far = away(pad, x, y);
+			if (far > OPEN_REACH
+				|| this.own.every(cells => cells[cell] === net)
+				|| vias.some(([vx, vy]) => Math.hypot(vx - x, vy - y) <= reach)
+				|| (far <= VIA_REACH && this.layerNames.every((_, l) => this.viaBlocked(net, l, cell, false, 0) === 0))) {
+				return false;
+			}
+			for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+				const next = this.at(cell, dx, dy);
+				if (next < 0 || seen.has(next) || this.blockedBy(net, layer, next, hw) !== 0)
+					continue;
+				seen.add(next);
+				todo.push(next);
+			}
+		}
+		return true;
+	}
+
+	private squeeze(pad: Pad): Route | undefined {
+		const { net } = pad;
+		const layer = pad.layers[0]!;
+		const hw = this.halfWidth.get(net)!;
+		const dist = new Map<number, number>();
+		const from = new Map<number, number>();
+		const heap = new Heap();
+		for (const st of this.padCells(pad)) {
+			dist.set(st.cell, 0);
+			heap.push(st.cell, 0);
+		}
+		let best = Infinity;
+		let end = -1;
+		const done = new Set<number>();
+		while (heap.size) {
+			const cell = heap.pop();
+			if (done.has(cell))
+				continue;
+			done.add(cell);
+			const d = dist.get(cell)!;
+			if (d >= best)
+				break;
+			const via = this.layerNames.reduce((sum, _, l) => sum + this.viaBlocked(net, l, cell, true, VIA_REACH * RIP_COST), d);
+			if (via < best) {
+				best = via;
+				end = cell;
+			}
+			for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+				const next = this.at(cell, dx, dy);
+				if (next < 0 || done.has(next))
+					continue;
+				const [x, y] = this.xy(next);
+				const r = this.blockedBy(net, layer, next, hw);
+				if (r < 0 || away(pad, x, y) > VIA_REACH)
+					continue;
+				const d2 = d + this.pitch + (r > 0 ? RIP_COST : 0);
+				if (d2 >= (dist.get(next) ?? Infinity))
+					continue;
+				dist.set(next, d2);
+				from.set(next, cell);
+				heap.push(next, d2);
+			}
+		}
+		if (end < 0)
+			return undefined;
+		const path: GridPoint[] = [];
+		for (let c: number | undefined = end; c !== undefined; c = from.get(c))
+			path.unshift({ layer, cell: c });
+		return { net, cells: path, vias: [end], paths: path.length > 1 ? [path] : [], shapes: [], stubs: [this.stubTo(pad, layer, path[0]!.cell)] };
+	}
+
 	private search(net: number, tree: GridPoint[], left: Pad[], soft: boolean, width?: number, stayOnLayer = false, costLimit = Infinity): PathResult | undefined {
+		let found = this.searchOnce(net, tree, left, soft, width, stayOnLayer, costLimit);
+		const first = found;
+		for (let i = 0; found && i < VIA_RETRIES; i++) {
+			const cramped = this.crampedVia(found.path);
+			if (cramped === undefined)
+				break;
+			const reach = this.task.srj.minViaHoleDiameter + this.task.holeToHole;
+			const r = Math.ceil(reach / this.pitch);
+			for (let dy = -r; dy <= r; dy++) {
+				for (let dx = -r; dx <= r; dx++) {
+					const cell = this.at(cramped, dx, dy);
+					if (cell >= 0 && cell !== cramped && Math.hypot(dx, dy) * this.pitch < reach - 1e-9)
+						this.noVia.add(cell);
+				}
+			}
+			found = this.searchOnce(net, tree, left, soft, width, stayOnLayer, costLimit);
+		}
+		this.noVia.clear();
+		return found ?? first;
+	}
+
+	private searchOnce(net: number, tree: GridPoint[], left: Pad[], soft: boolean, width: number | undefined, stayOnLayer: boolean, costLimit: number): PathResult | undefined {
 		const n = this.nx * this.ny;
 		const L = this.layerNames.length;
-		const g = new Float64Array(n * L).fill(Infinity);
-		const from = new Int32Array(n * L).fill(-1);
-		const dir = new Int8Array(n * L).fill(-1);
+		const { g, from, dir, closed, seen, via: viaSeen, edge: edgeSeen, reached, looked } = this.work;
+		let reachedCount = 0;
+		let lookedCount = 0;
 		const heap = new Heap();
 		const targets = new Map<number, number>();
 		for (const [i, pd] of left.entries()) {
@@ -426,36 +762,38 @@ export class GridRun {
 		}
 		if (!targets.size)
 			return undefined;
-		const goals = left.map(pd => this.cellOf(pd.point.x, pd.point.y));
-		const minLayer = Math.min(...this.layerCost);
+		if (!soft && this.walledIn(net, tree, targets, width ?? this.halfWidth.get(net)!, stayOnLayer))
+			return undefined;
+		const goals = left.map((pd): [number, number, number, number] => {
+			const cells = this.padCells(pd).map(c => c.cell);
+			const xs = cells.map(c => c % this.nx);
+			const ys = cells.map(c => Math.floor(c / this.nx));
+			return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+		});
+		const perCell = this.pitch * Math.min(...this.layerCost) * 1.001;
 		const h = (cell: number) => {
 			const x = cell % this.nx;
 			const y = (cell - x) / this.nx;
 			let best = Infinity;
-			for (const gc of goals) {
-				const dx = Math.abs(gc % this.nx - x);
-				const dy = Math.abs(Math.floor(gc / this.nx) - y);
-				best = Math.min(best, (Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy)) * this.pitch * minLayer);
-			}
-			return best;
+			for (const [x1, y1, x2, y2] of goals)
+				best = Math.min(best, Math.max(0, x1 - x, x - x2) + Math.max(0, y1 - y, y - y2));
+			return best * perCell;
 		};
 		const hw = width ?? this.halfWidth.get(net)!;
-		const ripCost = 50 * (this.nx + this.ny) * this.pitch;
+		const ripCost = RIP_COST;
 		const costOf = (layer: number, cell: number): number => {
 			const r = this.blockedBy(net, layer, cell, hw);
 			if (r === 0)
-				return 0;
-			return soft && r > 0 && (this.rips.get(r) ?? 0) < MAX_RIPS ? ripCost : Infinity;
+				return this.own[layer]![cell] === net ? 0 : FIGHT_COST * this.fights[layer]![cell]!;
+			return soft && r > 0 && this.rippable(r) ? ripCost * (1 + this.fights[layer]![cell]!) : Infinity;
 		};
-		const seen = new Float64Array(n * L).fill(Number.NaN);
-		const viaSeen = new Float64Array(n).fill(Number.NaN);
 		const cost = (layer: number, cell: number): number => {
 			const k = layer * n + cell;
 			if (!Number.isNaN(seen[k]!))
 				return seen[k]!;
+			looked[lookedCount++] = k;
 			return (seen[k] = costOf(layer, cell));
 		};
-		const edgeSeen = new Float64Array(n * L * 4).fill(Number.NaN);
 		const edge = (layer: number, a: number, d: number, b: number): number => {
 			const [from, dd] = d < 4 ? [a, d] : [b, d - 4];
 			const k = (layer * n + from) * 4 + dd;
@@ -463,10 +801,12 @@ export class GridRun {
 				return edgeSeen[k]!;
 			let v = 0;
 			if (this.own[layer]![a] !== net || this.own[layer]![b] !== net) {
-				const [x1, y1] = this.xy(a);
-				const [x2, y2] = this.xy(b);
-				const r = this.clearAt(net, layer, (x1 + x2) / 2, (y1 + y2) / 2, hw);
-				v = r === 0 ? 0 : soft && r > 0 && (this.rips.get(r) ?? 0) < MAX_RIPS ? ripCost : Infinity;
+				const ax = a % this.nx;
+				const bx = b % this.nx;
+				const mx = (this.x0 + ax * this.pitch + (this.x0 + bx * this.pitch)) / 2;
+				const my = (this.y0 + (a - ax) / this.nx * this.pitch + (this.y0 + (b - bx) / this.nx * this.pitch)) / 2;
+				const r = this.clearAt(net, layer, mx, my, this.halfAt(net, layer, mx, my, hw));
+				v = r === 0 ? 0 : soft && r > 0 && this.rippable(r) ? ripCost : Infinity;
 			}
 			return (edgeSeen[k] = v);
 		};
@@ -475,6 +815,9 @@ export class GridRun {
 			if (g[k] === 0)
 				continue;
 			g[k] = 0;
+			from[k] = -1;
+			dir[k] = -1;
+			reached[reachedCount++] = k;
 			heap.push(k, h(s.cell));
 		}
 		let end = -1;
@@ -484,6 +827,9 @@ export class GridRun {
 				end = k;
 				break;
 			}
+			if (closed[k])
+				continue;
+			closed[k] = 1;
 			const layer = Math.floor(k / n);
 			const cell = k - layer * n;
 			const x = cell % this.nx;
@@ -497,20 +843,26 @@ export class GridRun {
 					continue;
 				const c2 = yy * this.nx + xx;
 				const k2 = layer * n + c2;
+				const turn = d0 < 0 ? 0 : this.turnCost[Math.min(Math.abs(d - d0), 8 - Math.abs(d - d0))]!;
+				const against = this.against[layer] === 'x' ? dx && !dy : this.against[layer] === 'y' ? dy && !dx : false;
+				const step = (dx && dy ? Math.SQRT2 * DIAGONAL : against ? AGAINST : 1) * this.pitch * this.layerCost[layer]!;
+				const base = g[k]! + step + turn;
+				if (base >= g[k2]!)
+					continue;
 				let extra = cost(layer, c2);
 				if (extra === Infinity)
 					continue;
 				extra = Math.max(extra, edge(layer, cell, d, c2));
 				if (extra === Infinity)
 					continue;
-				const turn = d0 < 0 ? 0 : this.turnCost[Math.min(Math.abs(d - d0), 8 - Math.abs(d - d0))]!;
-				const against = this.against[layer] === 'x' ? dx && !dy : this.against[layer] === 'y' ? dy && !dx : false;
-				const step = (dx && dy ? Math.SQRT2 * DIAGONAL : against ? AGAINST : 1) * this.pitch * this.layerCost[layer]!;
-				const g2 = g[k]! + step + turn + extra;
+				const g2 = base + extra;
 				if (g2 >= g[k2]!)
 					continue;
 				const estimate = g2 + h(c2);
 				if (estimate <= costLimit) {
+					if (g[k2] === Infinity)
+						reached[reachedCount++] = k2;
+					closed[k2] = 0;
 					g[k2] = g2;
 					from[k2] = k;
 					dir[k2] = d;
@@ -518,12 +870,13 @@ export class GridRun {
 				}
 			}
 			// 换层：同一格打过孔，各层都要放得下
-			if (stayOnLayer)
+			if (stayOnLayer || this.maxVias.get(net) === 0)
 				continue;
+			const down = g[k]! + this.viaCost * (this.viaFactor.get(net) ?? 1) * (this.tidying ? TIDY_FACTOR : 1);
 			for (let l2 = 0; l2 < L; l2++) {
-				if (l2 === layer || !this.layerOk(net, l2) || this.maxVias.get(net) === 0)
-					continue;
 				const k2 = l2 * n + cell;
+				if (l2 === layer || down >= g[k2]! || !this.layerOk(net, l2))
+					continue;
 				let extra = viaSeen[cell]!;
 				if (Number.isNaN(extra)) {
 					extra = 0;
@@ -533,8 +886,11 @@ export class GridRun {
 				}
 				if (extra === Infinity)
 					continue;
-				const g2 = g[k]! + this.viaCost * (this.viaFactor.get(net) ?? 1) + extra;
+				const g2 = down + extra;
 				if (g2 < g[k2]!) {
+					if (g[k2] === Infinity)
+						reached[reachedCount++] = k2;
+					closed[k2] = 0;
 					g[k2] = g2;
 					from[k2] = k;
 					dir[k2] = -1;
@@ -542,42 +898,143 @@ export class GridRun {
 				}
 			}
 		}
-		if (end < 0)
-			return undefined;
-		const path: Array<{ layer: number; cell: number }> = [];
+		const path: GridPoint[] = [];
 		for (let k = end; k >= 0; k = from[k]!) {
 			const layer = Math.floor(k / n);
 			path.push({ layer, cell: k - layer * n });
 		}
 		path.reverse();
+		const total = end < 0 ? Infinity : g[end]!;
+		// 碰过的格子还原，下次接着用
+		for (let i = 0; i < reachedCount; i++) {
+			const k = reached[i]!;
+			g[k] = Infinity;
+			closed[k] = 0;
+			viaSeen[k % n] = Number.NaN;
+			edgeSeen.fill(Number.NaN, k * 4, k * 4 + 4);
+		}
+		for (let i = 0; i < lookedCount; i++) {
+			const k = looked[i]!;
+			seen[k] = Number.NaN;
+			edgeSeen.fill(Number.NaN, k * 4, k * 4 + 4);
+		}
+		if (end < 0)
+			return undefined;
 		const blockers = new Set<number>();
 		if (soft) {
 			for (const [i, st] of path.entries()) {
 				const via = i > 0 && path[i - 1]!.layer !== st.layer;
-				this.collectBlockers(net, via ? -1 : st.layer, st.cell, via ? this.task.viaDiameter / 2 : hw, blockers);
+				this.collectBlockers(net, via ? -1 : st.layer, st.cell, via ? this.task.viaDiameter / 2 : this.halfAt(net, st.layer, ...this.xy(st.cell), hw), blockers);
 			}
 		}
-		return { path, blockers, reached: targets.get(end)!, cost: g[end]! };
+		return { path, blockers, reached: targets.get(end)!, cost: total };
+	}
+
+	private rippable(net: number): boolean {
+		return this.anyRip || (this.rips.get(net) ?? 0) < (this.yielding ? YIELD_RIPS : MAX_RIPS);
+	}
+
+	private walledIn(net: number, tree: GridPoint[], targets: Map<number, number>, hw: number, stayOnLayer: boolean): boolean {
+		const n = this.nx * this.ny;
+		const start = new Set(tree.map(st => st.layer * n + st.cell));
+		const seen = new Set(targets.keys());
+		const todo = [...seen];
+		const vias = !stayOnLayer && this.maxVias.get(net) !== 0;
+		while (todo.length) {
+			if (seen.size > POCKET_CELLS)
+				return false;
+			const k = todo.pop()!;
+			if (start.has(k))
+				return false;
+			const layer = Math.floor(k / n);
+			const cell = k - layer * n;
+			const [x, y] = this.xy(cell);
+			for (const [dx, dy] of DIRS) {
+				const c = this.at(cell, dx, dy);
+				const k2 = layer * n + c;
+				if (c < 0 || seen.has(k2))
+					continue;
+				if (start.has(k2))
+					return false;
+				if (this.blockedBy(net, layer, c, hw) !== 0)
+					continue;
+				if ((this.own[layer]![cell] !== net || this.own[layer]![c] !== net) && this.clearAt(net, layer, x + dx * this.pitch / 2, y + dy * this.pitch / 2, this.halfAt(net, layer, x + dx * this.pitch / 2, y + dy * this.pitch / 2, hw)) !== 0)
+					continue;
+				seen.add(k2);
+				todo.push(k2);
+			}
+			if (!vias || this.layerNames.some((_, l) => this.viaBlocked(net, l, cell, false, 0) !== 0))
+				continue;
+			for (let l = 0; l < this.layerNames.length; l++) {
+				const k2 = l * n + cell;
+				if (this.layerOk(net, l) && !seen.has(k2)) {
+					seen.add(k2);
+					todo.push(k2);
+				}
+			}
+		}
+		return true;
 	}
 
 	private blockedBy(net: number, layer: number, cell: number, hw: number): number {
 		if (this.own[layer]![cell] === net)
 			return 0;
 		const [x, y] = this.xy(cell);
-		if (this.inKeepout(net, layer, x, y, hw) || this.inRing(net, layer, x, y))
+		const half = this.halfAt(net, layer, x, y, hw);
+		if (this.inKeepout(net, layer, x, y, half) || this.inRing(net, layer, x, y))
 			return -1;
-		return this.clearAt(net, layer, x, y, hw);
+		return this.clearAt(net, layer, x, y, half);
+	}
+
+	private stubTo(pad: Pad, layer: number, cell: number): Stub {
+		const [x, y] = this.xy(cell);
+		const [x1, y1, x2, y2] = pad.rect;
+		return { layer, cell, at: [(x1 + x2) / 2, (y1 + y2) / 2], room: Math.min(x - x1, x2 - x, y - y1, y2 - y) };
+	}
+
+	private halfAt(net: number, layer: number, x: number, y: number, hw: number): number {
+		const necks = this.necks.get(net);
+		if (!necks)
+			return hw;
+		let half = hw;
+		for (const k of necks) {
+			if (k.half < half && k.pad.layers.includes(layer) && away(k.pad, x, y) <= NECK_REACH)
+				half = k.half;
+		}
+		return half;
+	}
+
+	private pieces(net: number, path: GridPoint[]): Array<[number, number, number, number]> {
+		const hw = this.halfWidth.get(net)!;
+		if (!this.necks.has(net))
+			return runs(path).map(([layer, a, b]) => [layer, a, b, hw]);
+		const out: Array<[number, number, number, number]> = [];
+		for (const [layer, a, b] of runs(path)) {
+			const [ax, ay, bx, by] = [a % this.nx, Math.floor(a / this.nx), b % this.nx, Math.floor(b / this.nx)];
+			const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+			const cells = Array.from({ length: steps + 1 }, (_, i) => (ay + Math.sign(by - ay) * i) * this.nx + ax + Math.sign(bx - ax) * i);
+			const half = cells.map(cell => this.halfAt(net, layer, ...this.xy(cell), hw));
+			let from = 0;
+			for (let i = 1; i <= steps; i++) {
+				const now = Math.min(half[i - 1]!, half[i]!);
+				if (i === steps || Math.min(half[i]!, half[i + 1]!) !== now) {
+					out.push([layer, cells[from]!, cells[i]!, now]);
+					from = i;
+				}
+			}
+		}
+		return out;
 	}
 
 	private viaBlocked(net: number, layer: number, cell: number, soft: boolean, ripCost: number): number {
-		if (this.own[layer]![cell] === net)
+		if (this.own[layer]![cell] === net || this.noVia.has(cell))
 			return Infinity;
 		const [x, y] = this.xy(cell);
 		// 中心在盘外、边压到盘上也算盘中孔
 		if (this.onOwnPad(net, layer, x, y, this.task.viaDiameter / 2) || this.nearVia(layer, x, y) || this.inKeepout(net, layer, x, y, this.task.viaDiameter / 2) || this.inRing(net, layer, x, y))
 			return Infinity;
 		const r = this.clearAt(net, layer, x, y, this.task.viaDiameter / 2);
-		return r === 0 ? 0 : soft && r > 0 && (this.rips.get(r) ?? 0) < MAX_RIPS ? ripCost : Infinity;
+		return r === 0 ? 0 : soft && r > 0 && this.rippable(r) ? ripCost : Infinity;
 	}
 
 	private clearAt(net: number, layer: number, x: number, y: number, r: number, into?: Set<number>): number {
@@ -585,12 +1042,15 @@ export class GridRun {
 		if (x - r < b.minX - 1e-9 || x + r > b.maxX + 1e-9 || y - r < b.minY - 1e-9 || y + r > b.maxY + 1e-9)
 			return -1;
 		const reach = r + this.task.clearance;
-		const B = this.bucket;
 		const grid = this.buckets[layer]!;
 		let rip = 0;
-		for (let i = Math.floor((x - reach) / B); i <= Math.floor((x + reach) / B); i++) {
-			for (let j = Math.floor((y - reach) / B); j <= Math.floor((y + reach) / B); j++) {
-				for (const k of grid.get(i * 100003 + j) ?? []) {
+		const [i2, j1, j2] = [this.bucketX(x + reach), this.bucketY(y - reach), this.bucketY(y + reach)];
+		for (let i = this.bucketX(x - reach); i <= i2; i++) {
+			for (let j = j1; j <= j2; j++) {
+				const list = grid[j * this.bnx + i];
+				if (!list)
+					continue;
+				for (const k of list) {
 					const c = this.cu[k]!;
 					if (!c.alive || c.net === net || distance(c, x, y) >= reach - 1e-9)
 						continue;
@@ -631,11 +1091,20 @@ export class GridRun {
 
 	private nearVia(layer: number, x: number, y: number): boolean {
 		const reach = this.task.srj.minViaHoleDiameter + this.task.holeToHole;
-		const B = this.bucket;
+		for (const cell of this.ownVias) {
+			const [vx, vy] = this.xy(cell);
+			const d = Math.hypot(vx - x, vy - y);
+			if (d > 1e-6 && d < reach - 1e-9)
+				return true;
+		}
 		const grid = this.buckets[layer]!;
-		for (let i = Math.floor((x - reach) / B); i <= Math.floor((x + reach) / B); i++) {
-			for (let j = Math.floor((y - reach) / B); j <= Math.floor((y + reach) / B); j++) {
-				for (const k of grid.get(i * 100003 + j) ?? []) {
+		const [i2, j1, j2] = [this.bucketX(x + reach), this.bucketY(y - reach), this.bucketY(y + reach)];
+		for (let i = this.bucketX(x - reach); i <= i2; i++) {
+			for (let j = j1; j <= j2; j++) {
+				const list = grid[j * this.bnx + i];
+				if (!list)
+					continue;
+				for (const k of list) {
 					const c = this.cu[k]!;
 					if (c.alive && c.via && Math.hypot(c.x1 - x, c.y1 - y) < reach - 1e-9)
 						return true;
@@ -646,11 +1115,14 @@ export class GridRun {
 	}
 
 	private onOwnPad(net: number, layer: number, x: number, y: number, r: number): boolean {
-		const B = this.bucket;
 		const grid = this.buckets[layer]!;
-		for (let i = Math.floor((x - r) / B); i <= Math.floor((x + r) / B); i++) {
-			for (let j = Math.floor((y - r) / B); j <= Math.floor((y + r) / B); j++) {
-				for (const k of grid.get(i * 100003 + j) ?? []) {
+		const [i2, j1, j2] = [this.bucketX(x + r), this.bucketY(y - r), this.bucketY(y + r)];
+		for (let i = this.bucketX(x - r); i <= i2; i++) {
+			for (let j = j1; j <= j2; j++) {
+				const list = grid[j * this.bnx + i];
+				if (!list)
+					continue;
+				for (const k of list) {
 					const c = this.cu[k]!;
 					if (c.alive && c.fixed && c.rect && c.net === net && distance(c, x, y) < r - 1e-9)
 						return true;
@@ -667,18 +1139,49 @@ export class GridRun {
 	}
 
 	private mark(route: Route, net: number): void {
-		const hw = this.halfWidth.get(net)!;
 		for (const path of route.paths) {
-			for (const [layer, a, b] of runs(path)) {
+			for (const [layer, a, b, r] of this.pieces(net, path)) {
 				const [x1, y1] = this.xy(a);
 				const [x2, y2] = this.xy(b);
-				route.shapes.push(this.add({ net, rect: false, x1, y1, x2, y2, r: hw, fixed: false, alive: true }, [layer]));
+				route.shapes.push(this.add({ net, rect: false, x1, y1, x2, y2, r, fixed: false, alive: true }, [layer]));
 			}
 		}
 		for (const cell of route.vias) {
 			const [x, y] = this.xy(cell);
 			route.shapes.push(this.add({ net, rect: false, x1: x, y1: y, x2: x, y2: y, r: this.task.viaDiameter / 2, fixed: false, alive: true, via: true }, this.layerNames.map((_, i) => i)));
 		}
+	}
+
+	private routeLength(route: Route): number {
+		return route.paths.reduce((sum, path) => sum + this.pathShape(path).length, 0);
+	}
+
+	private tidy(): void {
+		this.tidyQueue ??= [...this.routes].filter(([net, r]) => r.vias.length && !this.failed.has(net) && !this.waypoints.has(net)).sort((a, b) => b[1].vias.length - a[1].vias.length).map(([net]) => net);
+		const net = this.tidyQueue.shift();
+		if (net === undefined)
+			this.tidied = true;
+		else this.retrace(net);
+	}
+
+	private retrace(net: number): void {
+		const old = this.routes.get(net)!;
+		this.tidying = true;
+		this.unroute(net);
+		this.routeNet(net);
+		this.tidying = false;
+		const now = this.routes.get(net);
+		if (now && !this.failed.has(net)) {
+			const [was, length] = [this.routeLength(old), this.routeLength(now)];
+			const saved = old.vias.length - now.vias.length;
+			if (saved > 0 && length <= Math.max(was * SAME_LAYER_LENGTH_RATIO, was + saved * SAME_LAYER_EXTRA_MM / 2))
+				return;
+		}
+		this.unroute(net);
+		this.failed.delete(net);
+		this.routes.set(net, old);
+		for (const k of old.shapes)
+			this.cu[k]!.alive = true;
 	}
 
 	private unroute(net: number): void {
@@ -693,23 +1196,27 @@ export class GridRun {
 	private add(c: Cu, layers: number[]): number {
 		const k = this.cu.push(c) - 1;
 		const grow = c.rect ? 0 : c.r;
-		const B = this.bucket;
+		const [i1, i2] = [this.bucketX(Math.min(c.x1, c.x2) - grow), this.bucketX(Math.max(c.x1, c.x2) + grow)];
+		const [j1, j2] = [this.bucketY(Math.min(c.y1, c.y2) - grow), this.bucketY(Math.max(c.y1, c.y2) + grow)];
 		for (const l of layers) {
 			const grid = this.buckets[l]!;
-			for (let i = Math.floor((Math.min(c.x1, c.x2) - grow) / B); i <= Math.floor((Math.max(c.x1, c.x2) + grow) / B); i++) {
-				for (let j = Math.floor((Math.min(c.y1, c.y2) - grow) / B); j <= Math.floor((Math.max(c.y1, c.y2) + grow) / B); j++) {
-					const key = i * 100003 + j;
-					const list = grid.get(key);
-					if (list)
-						list.push(k);
-					else grid.set(key, [k]);
-				}
+			for (let i = i1; i <= i2; i++) {
+				for (let j = j1; j <= j2; j++)
+					(grid[j * this.bnx + i] ??= []).push(k);
 			}
 		}
 		return k;
 	}
 
 	// ---- 几何 ----
+
+	private bucketX(x: number): number {
+		return Math.min(this.bnx - 1, Math.max(0, Math.floor(x / this.bucket) - this.bx));
+	}
+
+	private bucketY(y: number): number {
+		return Math.min(this.bny - 1, Math.max(0, Math.floor(y / this.bucket) - this.by));
+	}
 
 	private readonly discs = new Map<number, Array<[number, number]>>();
 	private disc(r: number): Array<[number, number]> {
@@ -815,15 +1322,26 @@ function runs(path: Array<{ layer: number; cell: number }>): Array<[number, numb
 	return out;
 }
 
+/** 点离焊盘边多远 */
+function away(pad: Pad, x: number, y: number): number {
+	const [x1, y1, x2, y2] = pad.rect;
+	return Math.hypot(Math.max(0, x1 - x, x - x2), Math.max(0, y1 - y, y - y2));
+}
+
 /** 点到铜边的距离（在铜里面是 0） */
 function distance(c: Cu, x: number, y: number): number {
-	if (c.rect)
-		return Math.hypot(Math.max(0, c.x1 - x, x - c.x2), Math.max(0, c.y1 - y, y - c.y2));
+	if (c.rect) {
+		const ox = Math.max(0, c.x1 - x, x - c.x2);
+		const oy = Math.max(0, c.y1 - y, y - c.y2);
+		return Math.sqrt(ox * ox + oy * oy);
+	}
 	const dx = c.x2 - c.x1;
 	const dy = c.y2 - c.y1;
 	const len2 = dx * dx + dy * dy;
 	const t = len2 ? Math.max(0, Math.min(1, ((x - c.x1) * dx + (y - c.y1) * dy) / len2)) : 0;
-	return Math.max(0, Math.hypot(x - (c.x1 + t * dx), y - (c.y1 + t * dy)) - c.r);
+	const ox = x - (c.x1 + t * dx);
+	const oy = y - (c.y1 + t * dy);
+	return Math.max(0, Math.sqrt(ox * ox + oy * oy) - c.r);
 }
 
 function layerNames(task: RouteTask): string[] {

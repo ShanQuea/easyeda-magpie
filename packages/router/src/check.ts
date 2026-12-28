@@ -25,6 +25,25 @@ export interface RouteCheck {
 	belowCurrentMinimum: Array<{ track: Track; minimum: number }>;
 }
 
+/** 碰上就算连上、线宽差这么点不算窄 */
+const EPS = 1e-3;
+
+export const NECK_REACH = 2;
+
+/** 这段线整个都在自己网络的窄脚旁边 */
+export function atNarrowPad(board: Board, t: Track, minimum: number): boolean {
+	return board.components.some(c => c.pads.some((p) => {
+		if (p.net !== t.net || (p.layer !== 'all' && p.layer !== t.layer) || Math.min(p.width, p.height) >= minimum)
+			return false;
+		return [[t.x1, t.y1], [t.x2, t.y2]].every(([x, y]) => Math.hypot(Math.max(0, Math.abs(x! - p.x) - p.width / 2), Math.max(0, Math.abs(y! - p.y) - p.height / 2)) <= NECK_REACH + 0.1);
+	}));
+}
+
+function insideOwnPad(board: Board, t: Track): boolean {
+	return board.components.some(c => c.pads.some(p => p.net === t.net && (p.layer === 'all' || p.layer === t.layer)
+		&& [[t.x1, t.y1], [t.x2, t.y2]].every(([x, y]) => Math.abs(x! - p.x) <= p.width / 2 + EPS && Math.abs(y! - p.y) <= p.height / 2 + EPS)));
+}
+
 export function withRouting(board: Board, task: RouteTask, out: RouteOutput): Board {
 	const replaced = new Set(task.nets);
 	return {
@@ -34,11 +53,37 @@ export function withRouting(board: Board, task: RouteTask, out: RouteOutput): Bo
 	};
 }
 
-const EPS = 1e-3;
+/** 工程没设线距时嘉立创按 6mil 查 */
+const DEFAULT_CLEARANCE = 0.1524;
+
+export function withLoosePads(board: Board): Board {
+	const grow = Math.max(0, (board.rules?.hole ?? 0) - (board.rules?.clearance ?? DEFAULT_CLEARANCE));
+	return {
+		...board,
+		components: board.components.map(c => ({
+			...c,
+			pads: [
+				...c.pads.map(p => p.net ? p : { ...p, net: `${c.ref}.${p.number} (no net)` }),
+				...(c.holes ?? []).map(([x1, y1, x2, y2], i) => ({
+					number: `hole${i + 1}`,
+					net: `${c.ref} hole ${i + 1}`,
+					x: (x1 + x2) / 2,
+					y: (y1 + y2) / 2,
+					width: x2 - x1 + 2 * grow,
+					height: y2 - y1 + 2 * grow,
+					layer: 'all' as const,
+				})),
+			],
+		})),
+	};
+}
+
+const GAP_EPS = 1e-4;
+export const GAP_SPARE = 1e-3;
 
 export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, out: RouteOutput): RouteCheck {
 	const routedBoard = withRouting(board, task, out);
-	const copper = copperOf(routedBoard);
+	const copper = copperOf(withLoosePads(routedBoard));
 	const layers = board.copperLayers;
 	const nets = new Set(task.nets);
 
@@ -71,7 +116,7 @@ export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, o
 			return;
 		for (const j of near(i, task.clearance)) {
 			const b = copper[j]!;
-			if (b.what === 'pad' && b.net !== a.net && sharedLayers(a, b, layers).length && boxGap(a.box, b.box) < task.clearance && gap(a.shape, b.shape).d < task.clearance - EPS) {
+			if (b.what === 'pad' && b.net !== a.net && sharedLayers(a, b, layers).length && boxGap(a.box, b.box) < task.clearance && gap(a.shape, b.shape).d < task.clearance - GAP_EPS) {
 				crowded.add(`${a.net}\0${b.ref}.${b.pad}`);
 				crowded.add(`${b.net}\0${a.ref}.${a.pad}`);
 			}
@@ -96,7 +141,7 @@ export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, o
 			}
 			if (!isNew(a) && !isNew(b))
 				continue;
-			if (g.d < task.clearance - EPS) {
+			if (g.d < task.clearance - GAP_EPS) {
 				const pair = [a.net, b.net].sort() as [string, string];
 				const id = `${pair.join('|')}@${g.x.toFixed(1)},${g.y.toFixed(1)}`;
 				if (!seen.has(id)) {
@@ -125,9 +170,11 @@ export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, o
 	const narrow = new Map<string, { net: string; width: number; planned: number; length: number }>();
 	for (const t of out.tracks) {
 		const minimum = minimums.get(t.net!);
-		if (minimum !== undefined && t.width < minimum - 1e-6)
-			belowCurrentMinimum.push({ track: t, minimum });
 		const want = planned.get(t.net!) ?? plan.defaults.width;
+		if (t.width >= Math.max(want - EPS, minimum ?? 0) || insideOwnPad(board, t))
+			continue;
+		if (minimum !== undefined && t.width < minimum - 1e-6 && !atNarrowPad(board, t, minimum))
+			belowCurrentMinimum.push({ track: t, minimum });
 		if (t.width < want - EPS) {
 			const old = narrow.get(t.net!);
 			const length = (old?.length ?? 0) + Math.hypot(t.x2 - t.x1, t.y2 - t.y1);

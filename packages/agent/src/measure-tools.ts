@@ -5,6 +5,7 @@ import type { Tool } from './tools';
 import type { Workspace } from './workspace';
 import { clearances, ConfigError, decouplingSamples, describeCopper, designConstraints, distance, ipc2221, planSatellites, resolveConfig, routingPlan, trackLength } from '@jlc-magpie/core';
 import { formatQuantity, quantity } from '@jlc-magpie/model';
+import { atNarrowPad, NECK_REACH } from '@jlc-magpie/router/post';
 import { edgeReport } from './board-edge';
 import { isConnectionError } from './host';
 import { measurePaths, pathChecksSchema, readPathChecks } from './route-paths';
@@ -242,7 +243,7 @@ export const measureTools: Tool[] = [
 	},
 	{
 		name: 'measure_net',
-		description: 'Measure how a net is routed on the PCB: track length and width per layer, the narrowest segment longer than 1 mm with its IPC-2221 current capacity, vias (count, drill, capacity per via), copper pours, connected pads, and the estimated current if it is a power rail. Use it to judge whether a power or high-current path is adequate.',
+		description: 'Measure how a net is routed on the PCB: track length and width per layer, the narrowest segment longer than 1 mm with its IPC-2221 current capacity (a short neck right at a fine pin is listed apart as neckAtPin), vias (count, drill, capacity per via), copper pours, connected pads, and the estimated current if it is a power rail. Use it to judge whether a power or high-current path is adequate.',
 		input: { type: 'object', properties: { net: str('Net name'), rise: num('Allowed temperature rise in °C for the capacity figures, default 10') }, required: ['net'] },
 		async run({ workspace }, { net, rise }) {
 			const ctx = await workspace.analysis();
@@ -258,8 +259,10 @@ export const measureTools: Tool[] = [
 				l.max = Math.max(l.max, t.width);
 				layers.set(t.layer, l);
 			}
-			const long = tracks.filter(t => trackLength(t) >= 1);
-			const narrowest = long.sort((a, b) => a.width - b.width)[0];
+			const widest = Math.max(0, ...tracks.map(t => t.width));
+			const long = tracks.filter(t => trackLength(t) >= 1).sort((a, b) => a.width - b.width);
+			const neck = long.find(t => atNarrowPad(pcb.board, t, widest));
+			const narrowest = long.find(t => !atNarrowPad(pcb.board, t, widest)) ?? long[0];
 			const outer = (layer: string) => layer === 'top' || layer === 'bottom';
 			const vias = pcb.vias(name);
 			const drill = vias.length ? Math.min(...vias.map(v => v.drill)) : undefined;
@@ -273,6 +276,7 @@ export const measureTools: Tool[] = [
 					length: mm(trackLength(narrowest)),
 					capacity: amps(ipc2221(narrowest.width, pcb.copper(narrowest.layer), outer(narrowest.layer), dt)),
 				},
+				...neck && neck !== narrowest && neck.width < narrowest!.width && { neckAtPin: { width: mm(neck.width), length: mm(trackLength(neck)), note: `Within ${NECK_REACH} mm of a pin narrower than the wire, so it cannot be wider there. A neck this short sheds its heat into the pad and the wide copper; do not reroute the net for it.` } },
 				vias: vias.length ? { count: vias.length, drill: mm(drill!), capacityEach: amps(ipc2221(Math.PI * drill!, 0.018, false, dt)) } : 0,
 				pours: pcb.board.pours.filter(p => p.net === name).map(p => p.layer),
 				pads: pcb.pads(name).map(p => `${p.component.ref}.${p.number}`),
@@ -309,7 +313,7 @@ export const measureTools: Tool[] = [
 	},
 	{
 		name: 'run_drc',
-		description: 'Run EasyEDA native DRC after PCB edits. Returns violation counts, samples and, for reported open nets, a copper-geometry cross-check. For poured nets, inspect check_ground. For openInGeometry, inspect the board and fix the actual route. For connectedInGeometry, inspect the reported pads and possible EasyEDA refresh/index issues before ripping up any copper. Geometry alone never clears native DRC.',
+		description: 'Run EasyEDA native DRC after PCB edits. Returns violation counts, samples (positions in mm from the outline bottom-left; the ids work in get_tracks, edit_tracks and repair_track_clearance, the short e123 numbers are only EasyEDA screen labels) and, for reported open nets, a copper-geometry cross-check. For poured nets, inspect check_ground. For openInGeometry, inspect the board and fix the actual route. For connectedInGeometry, inspect the reported pads and possible EasyEDA refresh/index issues before ripping up any copper. Geometry alone never clears native DRC.',
 		input: { type: 'object', properties: { reloadOnConnectionError: { type: 'boolean', description: 'If native connection errors persist after a refresh, save the PCB, reopen its tab once and run native DRC again. Default false.' } } },
 		write: true,
 		run: ({ workspace }, input) => verifyPcbDrc(workspace, input.reloadOnConnectionError === true),
@@ -419,12 +423,29 @@ export function blocking(r: DrcResult): string[] {
 	return r.categories.filter(c => !/warn|警告/i.test(c.name)).map(c => c.name);
 }
 
+export function locatable(result: DrcResult, outline?: [number, number, number, number]): DrcResult {
+	return {
+		...result,
+		categories: result.categories.map(({ spots, ...category }) => ({
+			...category,
+			samples: category.samples.map((sample, i) => {
+				const spot = spots?.[i];
+				if (!spot)
+					return sample;
+				const at = outline && spot.x !== undefined && spot.y !== undefined ? ` at (${Number((spot.x - outline[0]).toFixed(2))}, ${Number((spot.y - outline[1]).toFixed(2))}) mm` : undefined;
+				return `${at ? sample.replace(/ at \([^()]*\)$/, '') + at : sample}${spot.ids.length ? `, ids: ${spot.ids.join(', ')}` : ''}`;
+			}),
+		})),
+	};
+}
+
 export async function verifyPcbDrc(workspace: Workspace, reloadOnConnectionError = false) {
 	if (!workspace.host.runDrc)
 		throw new Error('This host cannot run EasyEDA DRC; update the extension');
-	const result = await workspace.host.runDrc(reloadOnConnectionError);
-	if (result.passed)
-		return { passed: true, ...result.reload && { reload: result.reload } };
+	const native = await workspace.host.runDrc(reloadOnConnectionError);
+	if (native.passed)
+		return { passed: true, ...native.reload && { reload: native.reload } };
+	const result = locatable(native, (await workspace.analysis().catch(() => undefined))?.snapshot.board?.outline);
 	const nets = [...new Set(result.categories.filter(category => isConnectionError(category.name)).flatMap(category => Object.keys(category.nets ?? {})))];
 	if (!nets.length)
 		return result;
@@ -434,6 +455,11 @@ export async function verifyPcbDrc(workspace: Workspace, reloadOnConnectionError
 	if (!board)
 		return result;
 	const { open, connected, poured } = existingConnectivity(board, routingPlan(analysis), nets);
+	for (const sample of native.categories.filter(category => isConnectionError(category.name)).flatMap(category => category.samples ?? [])) {
+		const pad = /\(([^()]+)\): (\w+)_([^\W_]+)/.exec(String(sample));
+		if (pad && poured.includes(pad[1]!))
+			workspace.strandedPads.add(`${pad[2]}.${pad[3]}`);
+	}
 	return {
 		...result,
 		connectivity: { openInGeometry: open, connectedInGeometry: connected, poured, unverified: nets.filter(net => !open.includes(net) && !connected.includes(net) && !poured.includes(net)) },
