@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startDesktopServer } from '../src/server/server';
 import { firmwareSoFar, Studio, swapProgram } from '../src/server/studio';
 import { WorkShelf } from '../src/server/works';
@@ -49,6 +49,32 @@ describe('桌面端服务', () => {
 	it('不认识的动作和原型上的名字都是 404', async () => {
 		expect((await call('nope')).status).toBe(404);
 		expect((await call('constructor')).status).toBe(404);
+	});
+
+	it('AI 一句话分几步改，撤销一次就回到说话之前', async () => {
+		const { studio } = app;
+		await call('start', { template: 'cat-lamp' });
+		const before = studio.state().work!.gift!;
+		studio.setEnv({ ai: true });
+		const turn = vi.spyOn(studio.brain, 'turn').mockImplementation(async ({ own }: any) => {
+			const change = own.find((t: any) => t.name === 'change_gift');
+			await change.run({}, { text: '晚安' });
+			await change.run({}, { color: [255, 160, 60] });
+			return { wrote: false } as any;
+		});
+		await studio.say('灯换成暖色，字改成「晚安」');
+		expect(studio.state().work!.gift).toMatchObject({ text: '晚安', color: [255, 160, 60] });
+		await call('undo');
+		expect(studio.state().work!.gift).toEqual(before);
+		expect(studio.state().work!.canUndo).toBe(false);
+		// 之后手动改的，还是一次一步
+		await call('change', { change: { text: '一' } });
+		await call('change', { change: { text: '二' } });
+		await call('undo');
+		expect(studio.state().work!.gift!.text).toBe('一');
+		turn.mockRestore();
+		studio.setEnv({ ai: false });
+		await call('home');
 	});
 
 	it('选样子就能玩，改了能撤，重新打开还在', async () => {

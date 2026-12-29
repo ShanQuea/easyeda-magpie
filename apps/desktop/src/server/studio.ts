@@ -89,6 +89,7 @@ export class Studio {
 	private captured?: { html: string; title: string };
 	/** 礼物改动的后悔药 */
 	private past: GiftChoice[] = [];
+	private oneStep?: 'open' | 'taken';
 	private wanted = 0;
 	private drawing: Promise<void> = Promise.resolve();
 	readonly pages = new Map<string, string>();
@@ -435,8 +436,10 @@ export class Studio {
 		const next = changeGift(w.gift, this.sized(w.gift, change));
 		if (JSON.stringify(next) === JSON.stringify(w.gift))
 			return;
-		if (remember)
+		if (remember && this.oneStep !== 'taken')
 			this.past = [...this.past, w.gift].slice(-30);
+		if (this.oneStep)
+			this.oneStep = 'taken';
 		const auto = w.name === this.giftName(w.gift);
 		w.gift = next;
 		if (auto)
@@ -956,6 +959,7 @@ export class Studio {
 			});
 			if (w.project && !w.gift)
 				await this.openBoard();
+			this.oneStep = 'open';
 			const { wrote } = await this.brain.turn({ text: words, workspace: this.workspace, history: w.history, own, project: w.project, situation: this.situation(w), onToolInput: (_tool, json) => {
 				const draft = firmwareSoFar(json);
 				if (draft && draft !== this.draft) {
@@ -986,6 +990,7 @@ export class Studio {
 		}
 		finally {
 			w.spent = (w.spent ?? 0) + Math.round((Date.now() - since) / 1000);
+			this.oneStep = undefined;
 			this.live = undefined;
 			this.draft = undefined;
 			w.history = stripImages(w.history);
