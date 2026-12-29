@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeGift, giftFrom, understand } from '../src/server/understand';
+import { changeGift, giftFrom, shortName, understand } from '../src/server/understand';
 
 describe('没有 AI 也听得懂的话', () => {
 	it('认样子、颜色、灯光和要写的字', () => {
@@ -22,5 +22,14 @@ describe('没有 AI 也听得懂的话', () => {
 
 	it('出格的值收回来', () => {
 		expect(changeGift(giftFrom('heart-lamp'), { width: 999, leds: 1, text: '一'.repeat(40) })).toMatchObject({ width: 120, leds: 4, text: '一'.repeat(16) });
+	});
+});
+
+describe('作品先叫什么', () => {
+	it('说了印什么字就用那个；没说就取头一句里的东西', () => {
+		expect(shortName('做一块力反馈智能旋钮的主板，四层板，圆形。板子上印「灵鹊旋钮」。')).toBe('灵鹊旋钮');
+		expect(shortName('帮我做一个桌面温湿度计，要能看时间')).toBe('桌面温湿度计');
+		expect(shortName('小夜灯')).toBe('小夜灯');
+		expect(shortName('做一个')).toBe('做一个');
 	});
 });

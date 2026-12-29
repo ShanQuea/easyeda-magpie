@@ -134,7 +134,7 @@ export function plainError(error: unknown): { title: string; detail: string } {
 		[/stock|缺货/i, '有零件没货，这次先停了。再做一次，问你的时候选「继续用这个型号」就照画'],
 		[/fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|network/i, '网络不通，检查一下网络或代理'],
 		[/401|invalid.*key|unauthorized|authentication/i, 'AI 的密钥不对，到设置里重新填'],
-		[/402|insufficient|quota|balance|余额/i, 'AI 账户余额不够了'],
+		[/402|insufficient|quota|balance|余额/i, 'AI 账户余额不够了：充值，或者到左下角「AI」换一家，再说「接着画」'],
 		[/429|rate limit/i, 'AI 那边太忙，等一分钟再试'],
 		[/HTTP 5\d\d|service is busy|overloaded/i, 'AI 那家的服务暂时用不了，过会儿再试，或者换一家'],
 		[/stopped/i, '已经停下'],

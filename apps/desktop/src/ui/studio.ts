@@ -30,6 +30,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 	let sheetShown = '';
 	let focused = '';
 	let checked = state.work!.check?.at;
+	let played = state.work!.play?.url;
 	let cheered: string | undefined = state.chat.busy || state.work!.working ? '' : state.work!.card?.milestone;
 	let sheetPaper: Paper | undefined;
 	let tour = -1;
@@ -117,8 +118,8 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 		const g = work().gift;
 		const real = !!work().play?.real;
 		return [
-			h('h2', {}, '点一下板子上的按键'),
-			h('ul', { class: 'how' }, h('li', {}, '短按：换一种灯光'), g?.sound && h('li', {}, '按住不放：唱生日歌（先开声音）'), h('li', {}, '点右下角的灯：关灯看看晚上的样子'), h('li', {}, '手机扫码：拿给别人玩')),
+			h('h2', {}, g ? '点一下板子上的按键' : '上手试试'),
+			!g ? h('ul', { class: 'how' }, h('li', {}, '按键能点，旋钮和滑块能拖'), h('li', {}, '拖着板子转，看背面')) : h('ul', { class: 'how' }, h('li', {}, '短按：换一种灯光'), g.sound && h('li', {}, '按住不放：唱生日歌（先开声音）'), h('li', {}, '点右上角的灯：关灯看看晚上的样子'), h('li', {}, '手机扫码：拿给别人玩')),
 			h('p', { class: 'soft' }, real ? '这是真板子的样子，程序也是真的在跑。' : work().play?.sample ? '这是灵鹊以前画过的同款，程序是真的在跑。改了样子会先变成示意图，画完再换成你自己那块。' : '灯和按键是真的程序在跑。板子现在是示意图，画完真板子会换成嘉立创导出的 3D。'),
 			...real && !work().stale ? [next('去检查', 'check')] : [buildButton()],
 		];
@@ -598,6 +599,11 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 			checked = work().check!.at;
 			if (!work().check!.problems.some(p => p.level === 'stop'))
 				cheer(stage);
+		}
+		if (work().play?.url !== played && !work().draft) {
+			played = work().play?.url;
+			if (view === 'code' && follow)
+				view = 'play';
 		}
 		if (work().step !== stepBefore) {
 			stepBefore = work().step;

@@ -184,6 +184,8 @@ it('边画边看：每画一块就能看到图、镜头对准那块，画完有�
 	studio.setEnv({ ai: true, eda: 'ok' });
 	studio.brain.turn = async (turn) => {
 		await turn.own.find(t => t.name === 'start_project')!.run({ workspace: turn.workspace, locale: 'zh' }, { name: '小按钮' });
+		expect(seen).toContainEqual(expect.objectContaining({ title: '铺开一张新图纸' }));
+		expect(studio.state().work!.live).toBeUndefined();
 		await turn.workspace.host.drawBlock!({ title: '1. 按键', parts: [] });
 		turn.onToolInput?.('simulate_board', '{"firmware":"import time');
 		expect(studio.state().work).toMatchObject({ draft: 'import time', live: { where: 'code' } });
@@ -222,5 +224,41 @@ it('嘉立创第一次没建成：说没成，再叫一次接着用同一个工�
 	await expect.poll(() => done).toBe(true);
 	expect(asked).toHaveLength(2);
 	expect(asked[1]).toBe(asked[0]);
+	await studio.shutdown();
+});
+
+it('说完话要先打开工程：这会儿也显示在忙，再说的话不丢，点停就真停', async () => {
+	const shelf = new WorkShelf(mkdtempSync(join(tmpdir(), 'magpie-waking-')));
+	let ready: () => void = () => {};
+	const studio = new Studio({ shelf, online: false, onChange: () => {}, open: () => new Promise((resolve) => {
+		ready = () => resolve({ board: 'PCB1', save: async () => {}, close: async () => {}, host: { supports: () => true, readNetlist: async () => ({ text: '{"components":{}}', board: 'B' }) } as never });
+	}) });
+	studio.setEnv({ ai: true, eda: 'ok' });
+	let turns = 0;
+	studio.brain.turn = async (turn) => {
+		turns++;
+		await turn.own.find(t => t.name === 'start_project')!.run({ workspace: turn.workspace, locale: 'zh' }, { name: '小按钮' });
+		return { wrote: false, end: 'end' };
+	};
+	const first = studio.startFromWords('做个小按钮');
+	await expect.poll(() => turns).toBe(1);
+	await expect.poll(() => {
+		ready();
+		return !!studio.state().work!.project;
+	}).toBe(true);
+	await first;
+	await expect.poll(() => studio.state().work!.live).toBeUndefined();
+	await studio.closeBoard();
+
+	ready = () => {};
+	const again = studio.say('加一颗灯');
+	await expect.poll(() => studio.state().chat).toMatchObject({ busy: true, doing: '打开工程' });
+	await studio.say('要红色的');
+	expect(studio.brain.store.inbox).toEqual(['要红色的']);
+	studio.stop();
+	ready();
+	await again;
+	expect(turns).toBe(1);
+	expect(studio.state().chat.busy).toBe(false);
 	await studio.shutdown();
 });

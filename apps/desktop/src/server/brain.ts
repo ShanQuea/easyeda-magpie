@@ -162,7 +162,7 @@ function chatItem(item: Item): ChatItem | undefined {
 		case 'tool':
 			return { id: item.id, kind: 'step', text: doing(item.name), ok: item.summary.tone !== 'error', ...item.summary.lines.length && { detail: `${item.name}\n${item.summary.lines.join('\n')}` } };
 		case 'note':
-			return item.tone === 'dim' ? undefined : { id: item.id, kind: item.tone === 'error' ? 'error' : item.tone === 'warn' ? 'warn' : 'note', text: item.text };
+			return item.tone === 'dim' ? undefined : { id: item.id, kind: item.tone === 'error' ? 'error' : item.tone === 'warn' ? 'warn' : 'note', text: item.text.replace(/^模型请求出错，第 (\d+) 次重试[\s\S]*/, 'AI 那边没接上，正在试第 $1 次') };
 		default:
 			return undefined;
 	}

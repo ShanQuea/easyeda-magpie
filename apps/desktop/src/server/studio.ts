@@ -20,7 +20,7 @@ import { offlineHost, switchHost } from './hosts';
 import { drcProblem, plainError, problemOf } from './plain';
 import { giftSample } from './samples';
 import { blockAt, cleanSheet } from './sheet-svg';
-import { changeGift, giftFrom, understand } from './understand';
+import { changeGift, giftFrom, shortName, understand } from './understand';
 import { WorkShelf } from './works';
 
 const STAGE_TITLES: Record<string, string> = {
@@ -83,6 +83,7 @@ export class Studio {
 	private failed?: WorkState['failed'];
 	private live?: WorkState['live'];
 	private draft?: string;
+	private waking?: { stopped?: boolean };
 	private share?: WorkState['share'];
 	private abort?: AbortController;
 	private idle?: ReturnType<typeof setTimeout>;
@@ -150,7 +151,7 @@ export class Studio {
 		return {
 			env: this.env,
 			works: this.shelf.list(),
-			chat: chatState(this.brain.store.get(), this.brain.auto),
+			chat: { ...chatState(this.brain.store.get(), this.brain.auto), ...this.waking && { busy: true, doing: '打开工程' } },
 			...w && {
 				work: {
 					id: w.id,
@@ -312,7 +313,7 @@ export class Studio {
 	async startFromWords(text: string): Promise<void> {
 		if (this.env.ai) {
 			await this.leave();
-			this.work = { ...this.shelf.create([...text.trim()].slice(0, 14).join('')), idea: text.trim().slice(0, 200) };
+			this.work = { ...this.shelf.create(shortName(text)), idea: text.trim().slice(0, 200) };
 			this.persist();
 			void this.say(text);
 			return;
@@ -718,6 +719,8 @@ export class Studio {
 
 	stop(): void {
 		this.abort?.abort();
+		if (this.waking)
+			this.waking.stopped = true;
 		this.brain.stop();
 	}
 
@@ -933,7 +936,7 @@ export class Studio {
 		const w = this.need();
 		this.syncKept(w);
 		const { store } = this.brain;
-		if (this.brain.busy) {
+		if (this.brain.busy || this.waking) {
 			// 正忙：插进当前这一轮
 			store.inbox.push(words);
 			return;
@@ -957,8 +960,16 @@ export class Studio {
 				await this.session.save();
 				createCheckpoint(w.project, checkpointDir(w.id), { at: Date.now(), label: words.slice(0, 40), board: this.session.board });
 			});
-			if (w.project && !w.gift)
-				await this.openBoard();
+			if (w.project && !w.gift) {
+				const waking: { stopped?: boolean } = {};
+				if (!this.session) {
+					this.waking = waking;
+					this.changed();
+				}
+				await this.openBoard().finally(() => (this.waking = undefined));
+				if (waking.stopped)
+					throw new Error('stopped');
+			}
 			this.oneStep = 'open';
 			const { wrote } = await this.brain.turn({ text: words, workspace: this.workspace, history: w.history, own, project: w.project, situation: this.situation(w), onToolInput: (_tool, json) => {
 				const draft = firmwareSoFar(json);
@@ -1063,7 +1074,7 @@ export class Studio {
 			}
 			this.show('sheet', '铺开一张新图纸', { why: '正在后台打开嘉立创，大约半分钟' });
 			// 画过的工程是接着改，不是新开
-			await this.openBoard(!w.built);
+			await this.openBoard(!w.built).finally(() => (this.live = undefined)); // 开好了就收，别一直挂着「正在打开」
 			ctx.workspace.forgetBoard();
 			this.reach('draw');
 			this.persist();
