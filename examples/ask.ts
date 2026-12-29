@@ -24,6 +24,7 @@ await studio.say('灯换成暖色，字改成「晚安」');
 while (studio.brain.busy && Date.now() - start < 300_000)
 	await new Promise(r => setTimeout(r, 300));
 const now = studio.state().work!.gift!;
+studio.state().chat.items.filter(i => i.kind === 'error').forEach(i => console.log(`  出错：${i.text}`));
 console.log(`用了 ${Math.round((Date.now() - start) / 1000)} 秒`);
 expect('字改成了「晚安」', now.text === '晚安', now.text);
 expect('灯是暖色', now.color[0] > now.color[2] && now.effect !== 'rainbow', now);

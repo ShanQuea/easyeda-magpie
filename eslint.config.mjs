@@ -15,7 +15,7 @@ export default antfu({
 		'no-console': ['warn', { allow: ['log', 'warn', 'error'] }],
 	},
 }, {
-	files: ['tools/**/*.ts'],
+	files: ['tools/**/*.ts', 'examples/**/*.ts'],
 	rules: {
 		'antfu/no-top-level-await': 'off',
 	},
