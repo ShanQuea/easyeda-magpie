@@ -1,0 +1,23 @@
+name: 积木反馈
+description: 做成了、没做成，或者想要一块什么积木
+labels: [brick]
+body:
+  - type: input
+    id: brick
+    attributes:
+      label: 哪块积木
+      placeholder: 比如 sensor.aht20；想要新的就写它是干什么的
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: 怎么样
+      options: [做成了, 没做成, 想要一块]
+    validations:
+      required: true
+  - type: textarea
+    id: note
+    attributes:
+      label: 说说情况
+      description: 做成了欢迎带照片；没做成写一句哪里不对

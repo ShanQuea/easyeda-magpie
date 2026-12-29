@@ -1,0 +1,39 @@
+name: community
+
+on:
+  pull_request:
+    paths: ['community/**']
+  push:
+    branches: [main]
+    paths: ['community/bricks/**', community/standing.json]
+
+permissions:
+  contents: write
+
+concurrency: community-${{ github.ref }}
+
+jobs:
+  bricks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: 检查积木
+        run: npx tsx tools/community.ts check
+      - name: 更新目录
+        if: github.event_name == 'push'
+        run: |
+          npx tsx tools/community.ts index
+          git add community/index.json
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore(community): 更新目录'
+          git push
