@@ -3,7 +3,7 @@
 	"type": "module",
 	"version": "0.1.0",
 	"private": true,
-	"description": "灵鹊桌面端：说一句话，AI 在嘉立创EDA 里把板子画出来。",
+	"description": "嘉立创EDA 专业版的 AI 硬件设计师，从一个想法直通下单文件",
 	"author": "ShanQuea",
 	"license": "MIT",
 	"homepage": "https://github.com/ShanQuea/easyeda-magpie",
