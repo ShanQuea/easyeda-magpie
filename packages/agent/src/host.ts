@@ -1,6 +1,9 @@
+import type { Proof } from '@jlc-magpie/bricks';
+import type { Community } from '@jlc-magpie/bricks/community';
 import type { LayoutOptions, LayoutPlan, MagpieConfig } from '@jlc-magpie/core';
 import type { PartClass, Snapshot } from '@jlc-magpie/model';
 import type { RouteOutput, RouteTask } from '@jlc-magpie/router/post';
+import type { PlayJob, PlayResult } from '@jlc-magpie/sim';
 import type { LiveParts } from '@jlc-magpie/source';
 import type { DatasheetDocument, GuidanceSummary } from './documents';
 
@@ -8,6 +11,7 @@ export interface DatasheetExtractOptions {
 	indexOnly?: boolean;
 	pages?: number[];
 	figurePages?: number[];
+	fullText?: boolean;
 }
 
 export function isConnectionError(name: string): boolean {
@@ -18,7 +22,7 @@ export interface DrcResult {
 	passed: boolean;
 	total: number;
 	reload?: { status: 'completed' | 'failed'; before: number; message?: string };
-	categories: Array<{ name: string; count: number; samples: string[]; nets?: Record<string, number>; objectIds?: string[] }>;
+	categories: Array<{ name: string; count: number; samples: string[]; nets?: Record<string, number>; objectIds?: string[]; spots?: Array<{ ids: string[]; x?: number; y?: number }> }>;
 }
 
 export type CopperLayerCount = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32;
@@ -52,6 +56,8 @@ export interface PartCandidate {
 	specs?: Record<string, string>;
 }
 
+export interface BoardImage { id: string; layer: number; x: number; y: number; width: number; height: number }
+
 export interface DesignHost {
 	readNetlist: () => Promise<{ text: string; board: string; projectKey?: string; config?: MagpieConfig }>;
 	locate: (target: { refs: string[]; nets: string[] }) => Promise<boolean>;
@@ -66,7 +72,7 @@ export interface DesignHost {
 	setSheetSize?: (size: string, at?: { ref?: string; page?: string }) => Promise<string>;
 	renamePage?: (to: string, from?: string) => Promise<string>;
 	placePart: (lcsc: string, near: string, nets: Record<string, string>) => Promise<string>;
-	readProject?: () => Promise<ProjectSource | undefined>;
+	readProject?: (whole?: boolean) => Promise<ProjectSource | undefined>;
 	moveParts?: (moves: PartMove[]) => Promise<{ missing: string[] }>;
 	route?: (task: RouteTask, options?: { timeout?: number }) => Promise<{ out?: RouteOutput; error?: string }>;
 	planLayout?: (snapshot: Snapshot, config: MagpieConfig, options: LayoutOptions) => Promise<LayoutPlan>;
@@ -82,11 +88,26 @@ export interface DesignHost {
 	deleteParts?: (refs: string[]) => Promise<{ deleted: string[]; missing: string[] }>;
 	addKeepout?: (box: [number, number, number, number], layer: number, rules: number[], polygon?: Array<[number, number]>) => Promise<{ rebuilt: boolean }>;
 	/** 删走线、过孔（mil）：按网络、按框 */
-	deleteCopper?: (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean }) => Promise<{ tracks: number; vias: number }>;
+	deleteCopper?: (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean }) => Promise<{ tracks: number; vias: number; keepouts?: number }>;
 	export3d?: () => Promise<{ obj: string; mtl?: string }>;
 	runSchematicDrc?: () => Promise<DrcResult>;
 	updatePcb?: () => Promise<{ parts: number }>;
 	drawOutline?: (width: number, height: number, polygon?: Array<[number, number]>) => Promise<{ box: [number, number, number, number] }>;
+	readImage?: (path?: string) => Promise<{ name: string; mediaType: string; data: string } | undefined>;
+	placeImage?: (image: { mediaType: string; data: string }, at: { x: number; y: number; width: number; height: number; layer: number; invert?: boolean }) => Promise<{ placed: boolean; id?: string }>;
+	deleteImages?: (ids: string[]) => Promise<{ deleted: number }>;
+	listImages?: () => Promise<BoardImage[]>;
+	simRuntime?: () => Promise<{ mjs: string; wasm: string; rp2040?: string; avr?: string }>;
+	playTest?: (job: PlayJob) => Promise<PlayResult | undefined>;
+	compileArduino?: (sketch: string) => Promise<{ hex: string } | { error: string } | undefined>;
+	showSimulation?: (html: string, title: string) => Promise<{ shown: boolean; path?: string }>;
+	sharePage?: (html: string, title: string) => Promise<{ url: string; minutes: number; shown: boolean; path?: string }>;
+	userBricks?: () => Promise<Array<{ name: string; brick: unknown }>>;
+	/** 存一块用户的积木，返回文件路径 */
+	saveBrick?: (id: string, json: string) => Promise<{ path?: string }>;
+	brickProofs?: (id: string) => Promise<Proof[]>;
+	saveProof?: (id: string, proof: Proof) => Promise<void>;
+	community?: () => Promise<Community | undefined>;
 	partPins?: (lcsc: string) => Promise<Array<{ number: string; name: string }>>;
 	extractDatasheet?: (url: string, refresh?: boolean, options?: DatasheetExtractOptions) => Promise<DatasheetDocument>;
 	readGuidanceMemory?: (key: string) => Promise<GuidanceSummary | undefined>;

@@ -32,6 +32,17 @@ export class FakeHost implements DesignHost {
 	writeRules?: DesignHost['writeRules'];
 	setCopperLayerCount?: DesignHost['setCopperLayerCount'];
 	supports?: DesignHost['supports'];
+	readImage?: DesignHost['readImage'];
+	simRuntime?: DesignHost['simRuntime'];
+	playTest?: NonNullable<DesignHost['playTest']>;
+	showSimulation?: DesignHost['showSimulation'];
+	sharePage?: DesignHost['sharePage'];
+	placeImage?: DesignHost['placeImage'];
+	deleteImages?: DesignHost['deleteImages'];
+	listImages?: DesignHost['listImages'];
+	compileArduino?: DesignHost['compileArduino'];
+	userBricks?: DesignHost['userBricks'];
+	saveBrick?: DesignHost['saveBrick'];
 	placed: Record<string, { x: number; y: number; rotation: number; side?: 'top' | 'bottom' }> = {};
 	moveParts?: DesignHost['moveParts'] = async (moves) => {
 		for (const m of moves)

@@ -4,6 +4,7 @@ import { extractDatasheet } from './datasheet';
 import { cacheGuidance, findCachedGuidance } from './datasheet-cache';
 import { connectPin, drawBlock, partPins, placePart, renameNet } from './draw';
 import { runDrc, runSchematicDrc } from './drc';
+import { deleteImages, listImages, placeImage, readImage } from './image';
 import { locate, openPageOf } from './locate';
 import { listBoards, manufacturingFiles, readBoardNetlist, saveFiles } from './manufacture';
 import { openSchematic, readNetlist } from './netlist';
@@ -12,6 +13,7 @@ import { addKeepout, deleteCopper, deleteTracks, drawOutline, drawRouting, expor
 import { probe } from './probe';
 import { readProject } from './project';
 import { deleteParts, disconnectPin, movePart, renamePage, renamePart, setSheetSize } from './sheet-edit';
+import { showSimulation, simRuntime } from './sim';
 import { edaStore, readConfig } from './storage';
 
 export interface EdaHost extends DesignHost {
@@ -82,6 +84,12 @@ export function createEdaHost(confirm: DesignHost['confirm'], ask?: DesignHost['
 		saveFiles,
 		listBoards,
 		readBoardNetlist,
+		readImage,
+		placeImage,
+		deleteImages,
+		listImages,
+		simRuntime,
+		showSimulation,
 	};
 	return host;
 }

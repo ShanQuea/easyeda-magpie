@@ -6,13 +6,17 @@ import type { GuidanceStore } from '../guidance-store';
 import type { Runtime } from './runtime';
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import process from 'node:process';
+import { readProofs, readUserBricks, saveProof, saveUserBrick } from '@jlc-magpie/bricks/node';
+import { openCommunity } from '../community';
 import { SharedGuidance } from './guidance-sync';
+import { EditorLink, LinkTimeout } from './link';
 import { route } from './route';
 import { RUNTIME_GLOBAL } from './runtime';
+import { compileArduino, playTest, saveSimulation, shareSimulation, simRuntime } from './sim-page';
 
 export const CALLER = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -43,6 +47,7 @@ export interface CliHostOptions {
 	ask?: DesignHost['ask'];
 	executable?: string;
 	exec?: Exec;
+	link?: boolean;
 	log?: (line: string) => void;
 	config?: MagpieConfig;
 	datasheets?: DatasheetReader;
@@ -50,10 +55,12 @@ export interface CliHostOptions {
 	note?: (line: string) => void;
 }
 
-const TIMEOUT: Partial<Record<string, number>> = { 'readRules': 60_000, 'writeRules': 60_000, 'replacePart': 60_000, 'renameNet': 60_000, 'connectPin': 60_000, 'placePart': 60_000, 'moveParts': 60_000, 'drawRouting': 5 * 60_000, 'updatePcb': 3 * 60_000, 'drawOutline': 60_000, 'runDrc': 6 * 60_000, 'runSchematicDrc': 3 * 60_000, 'deleteParts': 3 * 60_000, 'addKeepout': 2 * 60_000, 'deleteCopper': 2 * 60_000, 'export3d': 4 * 60_000, 'pourNet': 3 * 60_000, 'pourRegion': 3 * 60_000, 'patchTrack': 3 * 60_000, 'deleteTracks': 3 * 60_000, 'renamePage': 60_000, 'moveLabels': 2 * 60_000, 'partPins': 30_000, 'drawBlock': 5 * 60_000, 'disconnectPin': 60_000, 'movePart': 2 * 60_000, 'renamePart': 60_000, 'setSheetSize': 60_000, 'readProject': 2 * 60_000, 'readNetlist': 60_000, 'cli.openBoard': 2 * 60_000, 'cli.save': 2 * 60_000, 'cli.boards': 60_000, 'manufacturingFiles': 5 * 60_000, 'readBoardNetlist': 2 * 60_000, 'listBoards': 60_000 };
+const TIMEOUT: Partial<Record<string, number>> = { 'readRules': 60_000, 'writeRules': 60_000, 'replacePart': 60_000, 'renameNet': 60_000, 'connectPin': 60_000, 'placePart': 60_000, 'moveParts': 60_000, 'drawRouting': 5 * 60_000, 'updatePcb': 3 * 60_000, 'drawOutline': 60_000, 'runDrc': 6 * 60_000, 'runSchematicDrc': 3 * 60_000, 'deleteParts': 3 * 60_000, 'addKeepout': 2 * 60_000, 'deleteCopper': 2 * 60_000, 'export3d': 4 * 60_000, 'pourNet': 3 * 60_000, 'pourRegion': 3 * 60_000, 'patchTrack': 3 * 60_000, 'deleteTracks': 3 * 60_000, 'renamePage': 60_000, 'moveLabels': 2 * 60_000, 'partPins': 30_000, 'drawBlock': 5 * 60_000, 'cli.drawLive': 6 * 60_000, 'disconnectPin': 60_000, 'movePart': 2 * 60_000, 'renamePart': 60_000, 'setSheetSize': 60_000, 'readProject': 2 * 60_000, 'readNetlist': 60_000, 'cli.openBoard': 2 * 60_000, 'cli.save': 2 * 60_000, 'cli.boards': 60_000, 'cli.createBoard': 60_000, 'cli.sheets': 2 * 60_000, 'manufacturingFiles': 5 * 60_000, 'readBoardNetlist': 2 * 60_000, 'listBoards': 60_000 };
 const SPAWN_GRACE = 20_000;
+const BATCH = new Set(['searchParts', 'partPins']);
+const BATCH_MAX = 20;
 /** 命令行这边处理、不发给编辑器的方法 */
-const LOCAL = new Set<keyof DesignHost>(['supports', 'route', 'rasterize', 'confirm', 'ask', 'extractDatasheet', 'readGuidanceMemory', 'writeGuidanceMemory', 'saveFiles']);
+const LOCAL = new Set<keyof DesignHost>(['supports', 'route', 'rasterize', 'confirm', 'ask', 'extractDatasheet', 'readGuidanceMemory', 'writeGuidanceMemory', 'saveFiles', 'readImage', 'simRuntime', 'playTest', 'showSimulation', 'sharePage', 'compileArduino', 'userBricks', 'saveBrick', 'brickProofs', 'saveProof', 'community']);
 
 function loadRasterizer(): DesignHost['rasterize'] {
 	try {
@@ -112,6 +119,13 @@ function errorText(error: Envelope<unknown>['error']): { message: string; code?:
 	return { message: error?.message ?? JSON.stringify(error ?? 'unknown error'), code: error?.code };
 }
 
+interface Waiting {
+	method: string;
+	params: unknown[];
+	resolve: (value: any) => void;
+	reject: (error: unknown) => void;
+}
+
 interface Reply {
 	install?: boolean;
 	result?: unknown;
@@ -128,7 +142,10 @@ export class CliHost implements DesignHost {
 	private methods?: Set<string>;
 	private queue: Promise<unknown> = Promise.resolve();
 	private installed = false;
+	/** 排在队尾、还没发出去的一批查询 */
+	private batch?: Waiting[];
 	private closed = false;
+	private link?: EditorLink | false;
 	private readonly exec: Exec;
 	extractDatasheet?: DesignHost['extractDatasheet'];
 	readGuidanceMemory?: DesignHost['readGuidanceMemory'];
@@ -155,7 +172,7 @@ export class CliHost implements DesignHost {
 		const opened = await run<{ sessionId: string }>(exec, ['open', '--path', project, '--headless'], undefined, 3 * 60_000);
 		if (!opened?.sessionId)
 			throw new EdaCliError('EasyEDA did not return a session ID');
-		const host = new CliHost(opened.sessionId, true, { ...options, exec });
+		const host = new CliHost(opened.sessionId, true, { ...options, exec, link: options.link ?? !options.exec });
 		host.folder = dirname(resolve(project));
 		return host;
 	}
@@ -173,6 +190,8 @@ export class CliHost implements DesignHost {
 		if (this.closed)
 			return;
 		this.closed = true;
+		if (this.link)
+			this.link.close();
 		if (!this.owned)
 			return;
 		await this.queue.catch(() => {});
@@ -180,14 +199,58 @@ export class CliHost implements DesignHost {
 	}
 
 	call<T>(method: string, params: unknown[], timeout?: number): Promise<T> {
+		if (BATCH.has(method) && timeout === undefined)
+			return this.enqueue<T>(method, params);
+		this.batch = undefined;
 		const next = this.queue.then(() => this.invoke<T>(method, params, timeout ?? TIMEOUT[method] ?? 30_000));
 		this.queue = next.catch(() => {});
 		return next;
 	}
 
+	private enqueue<T>(method: string, params: unknown[]): Promise<T> {
+		return new Promise<T>((resolve, reject) => {
+			const item = { method, params, resolve, reject };
+			if (this.batch && this.batch.length < BATCH_MAX) {
+				this.batch.push(item);
+				return;
+			}
+			const items: Waiting[] = this.batch = [item];
+			this.queue = this.queue.then(async () => {
+				if (this.batch === items)
+					this.batch = undefined;
+				await this.flush(items);
+			});
+		});
+	}
+
+	private async flush(items: Waiting[]): Promise<void> {
+		const [first] = items;
+		try {
+			if (items.length === 1) {
+				first!.resolve(await this.invoke(first!.method, first!.params, TIMEOUT[first!.method] ?? 30_000));
+				return;
+			}
+			const replies = await this.invoke<Array<{ result?: unknown; error?: string }>>('cli.batch', [items.map(i => ({ method: i.method, params: i.params }))], Math.min(5 * 60_000, items.length * 30_000));
+			for (const [i, item] of items.entries()) {
+				const reply = replies[i];
+				if (!reply || reply.error !== undefined)
+					item.reject(new EdaCliError(reply?.error ?? `EasyEDA did not answer ${item.method}`));
+				else
+					item.resolve(reply.result);
+			}
+		}
+		catch (error) {
+			for (const item of items)
+				item.reject(error);
+		}
+	}
+
 	private async invoke<T>(method: string, params: unknown[], timeout: number): Promise<T> {
 		if (this.closed)
 			throw new EdaCliError('The EasyEDA session is closed');
+		const direct = await this.direct(method, params, timeout);
+		if (direct)
+			return this.unpack<T>(direct);
 		const { code, id } = this.options.runtime;
 		const request = JSON.stringify({ method, params });
 		const callSource = (install: boolean) => [
@@ -205,6 +268,45 @@ export class CliHost implements DesignHost {
 				throw new EdaCliError('The Magpie runtime could not be installed in the EasyEDA session');
 		}
 		this.installed = true;
+		return this.unpack<T>(reply);
+	}
+
+	private async direct(method: string, params: unknown[], timeout: number): Promise<Reply | undefined> {
+		if (this.link === undefined && this.installed && (this.options.link ?? !this.options.exec))
+			await this.connect();
+		if (!this.link || !this.link.ready)
+			return undefined;
+		try {
+			return await this.link.call<Reply>(method, params, timeout);
+		}
+		catch (error) {
+			if (error instanceof LinkTimeout)
+				throw new EdaCliError(`嘉立创EDA 没有按时完成 ${method}（编辑器里可能还在跑） / EasyEDA did not finish ${method} in time`, 'REQUEST_TIMEOUT');
+			throw new EdaCliError(`和嘉立创EDA 的连接断了，${method} 可能没做完 / The connection to EasyEDA closed during ${method}`, 'CONNECTION_CLOSED');
+		}
+	}
+
+	private async connect(): Promise<void> {
+		this.link = false;
+		let link: EditorLink | undefined;
+		try {
+			link = await EditorLink.listen();
+			const { id } = this.options.runtime;
+			const source = `const runtime = globalThis.__jlcMagpieCli; if (!runtime || runtime.id !== ${JSON.stringify(id)}) return { result: false }; return await runtime.call('cli.link', ${JSON.stringify([link.url, CALLER])}, ${JSON.stringify(CALLER)});`;
+			const reply = await run<Reply>(this.exec, this.invokeArgs(10_000), source, 10_000 + SPAWN_GRACE, 'cli.link');
+			if (reply?.result === true && await link.connected()) {
+				this.link = link;
+				return;
+			}
+			this.options.log?.('EasyEDA did not open the local link; using one command per call');
+		}
+		catch (error) {
+			this.options.log?.(`local link: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		link?.close();
+	}
+
+	private async unpack<T>(reply: Reply | undefined): Promise<T> {
 		for (const line of reply?.logs ?? [])
 			this.options.log?.(line);
 		if (reply?.error !== undefined)
@@ -223,6 +325,11 @@ export class CliHost implements DesignHost {
 		return ['invoke', '--session', this.session, '--timeout', String(timeout), '--code-file', '-'];
 	}
 
+	/** 嘉立创导出的原理图，一页一张 SVG */
+	sheets(name?: string): Promise<Array<{ name: string; svg: string }>> {
+		return this.call('cli.sheets', name ? [name] : []);
+	}
+
 	/** 工程里的板子 */
 	boards = () => this.call<CliBoard[]>('cli.boards', []);
 	currentBoard = () => this.call<CliBoard | undefined>('cli.currentBoard', [], 60_000);
@@ -233,6 +340,8 @@ export class CliHost implements DesignHost {
 		return board;
 	};
 
+	createBoard = () => this.call<CliBoard>('cli.createBoard', []);
+
 	/** 把这块板的原理图和 PCB 存盘 */
 	save = (board?: string) => this.call<{ schematic?: boolean; pcb?: boolean }>('cli.save', [board]);
 
@@ -241,7 +350,7 @@ export class CliHost implements DesignHost {
 		return this.options.config ? { ...netlist, config: this.options.config } : netlist;
 	};
 
-	readProject = () => this.call<Awaited<ReturnType<NonNullable<DesignHost['readProject']>>>>('readProject', []);
+	readProject = (whole?: boolean) => this.call<Awaited<ReturnType<NonNullable<DesignHost['readProject']>>>>('readProject', whole ? [true] : []);
 	locate = (target: { refs: string[]; nets: string[] }) => this.call<boolean>('locate', [target]);
 	searchParts = (query: PartQuery) => this.call<Awaited<ReturnType<DesignHost['searchParts']>>>('searchParts', [query]);
 	replacePart = (ref: string, lcsc: string) => this.call<void>('replacePart', [ref, lcsc]);
@@ -265,12 +374,22 @@ export class CliHost implements DesignHost {
 	runSchematicDrc = () => this.call<DrcResult>('runSchematicDrc', []);
 	deleteParts = (refs: string[]) => this.call<{ deleted: string[]; missing: string[] }>('deleteParts', [refs]);
 	addKeepout: NonNullable<DesignHost['addKeepout']> = (box, layer, rules, polygon) => this.call('addKeepout', [box, layer, rules, polygon]);
-	deleteCopper = (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean }) => this.call<{ tracks: number; vias: number }>('deleteCopper', [filter]);
+	deleteCopper = (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean }) => this.call<{ tracks: number; vias: number; keepouts?: number }>('deleteCopper', [filter]);
 	export3d = () => this.call<{ obj: string; mtl?: string }>('export3d', []);
 	updatePcb = () => this.call<{ parts: number }>('updatePcb', []);
 	drawOutline: NonNullable<DesignHost['drawOutline']> = (width, height, polygon) => this.call('drawOutline', [width, height, polygon]);
 	partPins = (lcsc: string) => this.call<Array<{ number: string; name: string }>>('partPins', [lcsc]);
-	drawBlock = (block: BlockDraft) => this.call<{ refs: string[]; outside?: boolean; page?: string; sheet?: string }>('drawBlock', [block]);
+	onSheets?: (pages: Array<{ name: string; svg: string }>) => void;
+	drawBlock = async (block: BlockDraft) => {
+		interface Drawn { refs: string[]; outside?: boolean; page?: string; sheet?: string }
+		if (!this.onSheets)
+			return this.call<Drawn>('drawBlock', [block]);
+		const { drawn, pages } = await this.call<{ drawn: Drawn; pages?: Array<{ name: string; svg: string }> }>('cli.drawLive', [block]);
+		if (pages)
+			this.onSheets(pages);
+		return drawn;
+	};
+
 	readRules = () => this.call<{ name?: string; config: unknown }>('readRules', []);
 	writeRules = (config: unknown) => this.call<boolean>('writeRules', [config]);
 	probe = (step: string, n?: number) => this.call<unknown>('probe', [step, n]);
@@ -278,9 +397,38 @@ export class CliHost implements DesignHost {
 	listBoards: NonNullable<DesignHost['listBoards']> = () => this.call('listBoards', []);
 	readBoardNetlist: NonNullable<DesignHost['readBoardNetlist']> = board => this.call('readBoardNetlist', [board]);
 	saveFiles: NonNullable<DesignHost['saveFiles']> = async (files, folder) => saveLocal(files, folder ?? this.folder ?? process.cwd());
+	deleteImages: NonNullable<DesignHost['deleteImages']> = ids => this.call('deleteImages', [ids]);
+	listImages: NonNullable<DesignHost['listImages']> = () => this.call('listImages', []);
+	placeImage: NonNullable<DesignHost['placeImage']> = (image, at) => this.call('placeImage', [image, at]);
+	readImage: NonNullable<DesignHost['readImage']> = async (path) => {
+		if (!path)
+			throw new Error('Give the picture\'s file path (PNG or JPEG) / 请给出图片文件路径');
+		return readImageFile(resolve(this.folder ?? process.cwd(), path));
+	};
+
+	simRuntime = simRuntime;
+	compileArduino = compileArduino;
+	playTest = playTest;
+	userBricks: NonNullable<DesignHost['userBricks']> = () => readUserBricks();
+	saveBrick: NonNullable<DesignHost['saveBrick']> = (id, json) => saveUserBrick(id, json);
+	brickProofs: NonNullable<DesignHost['brickProofs']> = id => readProofs(id);
+	saveProof: NonNullable<DesignHost['saveProof']> = (id, proof) => saveProof(id, proof);
+	community: NonNullable<DesignHost['community']> = async () => openCommunity();
+	showSimulation: NonNullable<DesignHost['showSimulation']> = async (html, title) => saveSimulation(html, title, this.folder ?? process.cwd());
+	sharePage: NonNullable<DesignHost['sharePage']> = async (html, title) => shareSimulation(html, title, this.folder ?? process.cwd());
+
 	/** 布线在本机后台线程跑 */
 	route = (task: RouteTask, options: { timeout?: number } = {}) => route(task, options, line => this.options.log?.(line));
 	supports = (method: keyof DesignHost) => LOCAL.has(method) || (method === 'rasterize' ? !!rasterize : !this.methods || this.methods.has(method as BridgeMethod));
+}
+
+const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+
+export function readImageFile(path: string): { name: string; mediaType: string; data: string } {
+	const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
+	if (!mediaType)
+		throw new Error(`${basename(path)}: only PNG and JPEG pictures are supported`);
+	return { name: basename(path), mediaType, data: readFileSync(path).toString('base64') };
 }
 
 async function run<T>(exec: Exec, args: string[], input: string | undefined, timeout: number, label = args[0]): Promise<T> {

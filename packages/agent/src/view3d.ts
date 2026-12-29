@@ -129,7 +129,7 @@ export function place(mesh: Mesh, board: Board): Placed {
 		return s;
 	});
 	const axis = flat.indexOf(Math.max(...flat));
-	const levels = new Map<number, { area: number; at: number }>();
+	const levels = new Map<number, { area: number; at: number; box: Box }>();
 	let lo = Infinity;
 	let hi = -Infinity;
 	for (let i = axis; i < pos.length; i += 3) {
@@ -140,14 +140,24 @@ export function place(mesh: Mesh, board: Board): Placed {
 	for (let t = 0; t < area.length; t++) {
 		if (Math.abs(n[3 * t + axis]!) > FLAT) {
 			const at = pos[3 * tris[3 * t]! + axis]!;
-			const l = levels.get(Math.round(at / bin)) ?? { area: 0, at };
+			const l = levels.get(Math.round(at / bin)) ?? { area: 0, at, box: [Infinity, Infinity, -Infinity, -Infinity] };
 			l.area += area[t]!;
+			for (let k = 0; k < 3; k++) {
+				const [x, y] = [1, 2].map(d => pos[3 * tris[3 * t + k]! + (axis + d) % 3]!) as [number, number];
+				l.box = [Math.min(l.box[0], x), Math.min(l.box[1], y), Math.max(l.box[2], x), Math.max(l.box[3], y)];
+			}
 			levels.set(Math.round(at / bin), l);
 		}
 	}
-	const [first, second] = [...levels.values()].sort((a, b) => b.area - a.area).map(l => l.at);
-	const b0 = Math.min(first ?? 0, second ?? first ?? 0);
-	const b1 = Math.max(first ?? 0, second ?? first ?? 0);
+	const [first, second, ...others] = [...levels.values()].sort((a, b) => b.area - a.area);
+	const faces2 = [first, second ?? first].filter(l => !!l);
+	const sizeOf = (b: Box) => (b[2] - b[0]) * (b[3] - b[1]);
+	const plate = faces2.map(l => l.box).sort((a, b) => sizeOf(a) - sizeOf(b))[0];
+	const slack = plate ? 0.02 * Math.max(plate[2] - plate[0], plate[3] - plate[1]) : 0;
+	const whole = others.filter(l => plate && l.area > 0.3 * sizeOf(plate) && l.box[0] < plate[0] + slack && l.box[1] < plate[1] + slack && l.box[2] > plate[2] - slack && l.box[3] > plate[3] - slack);
+	const heightsOf = [...faces2, ...whole].map(l => l.at);
+	const b0 = heightsOf.length ? Math.min(...heightsOf) : 0;
+	const b1 = heightsOf.length ? Math.max(...heightsOf) : 0;
 	// 正面朝哪边：器件多的那面高出板子更多
 	const tops = board.components.filter(c => c.side !== 'bottom').length;
 	const above = (hi - b1 > b0 - lo) === (tops >= board.components.length - tops);
@@ -162,6 +172,11 @@ export function place(mesh: Mesh, board: Board): Placed {
 	};
 	const boardTri = new Uint8Array(area.length);
 	const faceBox: [Box, Box] = [[Infinity, Infinity, -Infinity, -Infinity], [Infinity, Infinity, -Infinity, -Infinity]];
+	const levelBox: [Box, Box] = [[Infinity, Infinity, -Infinity, -Infinity], [Infinity, Infinity, -Infinity, -Infinity]];
+	const grow = (f: Box, ps: Vec[]) => {
+		for (const p of ps)
+			[f[0], f[1], f[2], f[3]] = [Math.min(f[0], p[0]), Math.min(f[1], p[1]), Math.max(f[2], p[0]), Math.max(f[3], p[1])];
+	};
 	for (let t = 0; t < area.length; t++) {
 		const ps = [0, 1, 2].map(k => local(tris[3 * t + k]!));
 		const inSlab = ps.every(p => p[2] <= bin && p[2] >= -thickness - bin);
@@ -169,44 +184,55 @@ export function place(mesh: Mesh, board: Board): Placed {
 			continue;
 		boardTri[t] = 1;
 		if (Math.abs(dot([n[3 * t]!, n[3 * t + 1]!, n[3 * t + 2]!], up)) > FLAT) {
-			const f = faceBox[ps[0]![2] > -thickness / 2 ? 0 : 1];
-			for (const p of ps)
-				[f[0], f[1], f[2], f[3]] = [Math.min(f[0], p[0]), Math.min(f[1], p[1]), Math.max(f[2], p[0]), Math.max(f[3], p[1])];
+			grow(faceBox[ps[0]![2] > -thickness / 2 ? 0 : 1], ps);
+			if (Math.abs(ps[0]![2]) <= bin)
+				grow(levelBox[0], ps);
+			else if (Math.abs(ps[0]![2] + thickness) <= bin)
+				grow(levelBox[1], ps);
 		}
 	}
 	const ub: Box = [Math.max(faceBox[0][0], faceBox[1][0]), Math.max(faceBox[0][1], faceBox[1][1]), Math.min(faceBox[0][2], faceBox[1][2]), Math.min(faceBox[0][3], faceBox[1][3])];
+	const candidates = [ub, levelBox[1], levelBox[0]].filter(b => b[2] > b[0] && b[3] > b[1]);
 	const raw = new Float32Array(pos.length);
 	for (let i = 0; i < pos.length / 3; i++)
 		raw.set(local(i), 3 * i);
 	const unmatched = (note: string): Placed => ({ pos: raw, board: boardTri, thickness, matched: false, note });
 	const o = board.outline;
-	if (!o || !(ub[2] > ub[0] && ub[3] > ub[1]))
+	if (!o || !candidates.length)
 		return unmatched(o ? 'board surface not found in the model' : 'no board outline');
-	const hmap = heights(raw, tris, boardTri, ub);
+	const parts = board.components.filter((c) => {
+		if (c.side === 'bottom' || !c.pads.length)
+			return false;
+		const b = bodyOf(c);
+		const [cx, cy] = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+		return cx > o[0] && cx < o[2] && cy > o[1] && cy < o[3];
+	});
 	let best: { score: number; map: (x: number, y: number) => [number, number]; s: number } | undefined;
-	for (let k = 0; k < 4; k++) {
-		const turn = (x: number, y: number): [number, number] => [[x, -y, -x, y][k]!, [y, x, -y, -x][k]!];
-		const corners = [turn(ub[0], ub[1]), turn(ub[2], ub[3])];
-		const box: Box = [Math.min(corners[0]![0], corners[1]![0]), Math.min(corners[0]![1], corners[1]![1]), Math.max(corners[0]![0], corners[1]![0]), Math.max(corners[0]![1], corners[1]![1])];
-		const s = (o[2] - o[0]) / (box[2] - box[0]);
-		if (Math.abs((o[3] - o[1]) / (box[3] - box[1]) - s) > ASPECT * s)
-			continue;
-		const map = (x: number, y: number): [number, number] => {
-			const [tx, ty] = turn(x, y);
-			return [o[0] + (tx - box[0]) * s, o[1] + (ty - box[1]) * s];
-		};
-		const back = (x: number, y: number): [number, number] => {
-			const [tx, ty] = [(x - o[0]) / s + box[0], (y - o[1]) / s + box[1]];
-			return [[tx, ty, -tx, -ty][k]!, [ty, -tx, -ty, tx][k]!];
-		};
-		const parts = board.components.filter(c => c.side !== 'bottom' && c.pads.length);
-		const hit = parts.filter((c) => {
-			const b = bodyOf(c);
-			return hmap(...back((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) > bin;
-		}).length;
-		const score = parts.length ? hit / parts.length : 0;
-		if (!best || score > best.score)
-			best = { score, map, s };
+	for (const face of candidates) {
+		const hmap = heights(raw, tris, boardTri, face);
+		for (let k = 0; k < 4; k++) {
+			const turn = (x: number, y: number): [number, number] => [[x, -y, -x, y][k]!, [y, x, -y, -x][k]!];
+			const corners = [turn(face[0], face[1]), turn(face[2], face[3])];
+			const box: Box = [Math.min(corners[0]![0], corners[1]![0]), Math.min(corners[0]![1], corners[1]![1]), Math.max(corners[0]![0], corners[1]![0]), Math.max(corners[0]![1], corners[1]![1])];
+			const s = (o[2] - o[0]) / (box[2] - box[0]);
+			if (Math.abs((o[3] - o[1]) / (box[3] - box[1]) - s) > ASPECT * s)
+				continue;
+			const map = (x: number, y: number): [number, number] => {
+				const [tx, ty] = turn(x, y);
+				return [o[0] + (tx - box[0]) * s, o[1] + (ty - box[1]) * s];
+			};
+			const back = (x: number, y: number): [number, number] => {
+				const [tx, ty] = [(x - o[0]) / s + box[0], (y - o[1]) / s + box[1]];
+				return [[tx, ty, -tx, -ty][k]!, [ty, -tx, -ty, tx][k]!];
+			};
+			const hit = parts.filter((c) => {
+				const b = bodyOf(c);
+				return hmap(...back((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) > bin;
+			}).length;
+			const score = parts.length ? hit / parts.length : 0;
+			if (!best || score > best.score)
+				best = { score, map, s };
+		}
 	}
 	if (!best)
 		return unmatched('the model\'s board shape does not match the outline');

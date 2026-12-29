@@ -17,7 +17,7 @@ export type ExtensionMessage
 		| { type: 'ping' }
 		| { type: 'log'; line: string };
 
-export const METHODS: BridgeMethod[] = ['readNetlist', 'readProject', 'locate', 'searchParts', 'replacePart', 'renameNet', 'connectPin', 'placePart', 'moveParts', 'drawRouting', 'patchTrack', 'deleteTracks', 'renamePage', 'setCopperLayerCount', 'updatePcb', 'drawOutline', 'runDrc', 'runSchematicDrc', 'deleteParts', 'addKeepout', 'deleteCopper', 'export3d', 'pourNet', 'pourRegion', 'moveLabels', 'partPins', 'drawBlock', 'disconnectPin', 'movePart', 'renamePart', 'setSheetSize', 'extractDatasheet', 'probe', 'confirm', 'ask', 'readRules', 'writeRules', 'manufacturingFiles', 'listBoards', 'readBoardNetlist'];
+export const METHODS: BridgeMethod[] = ['readNetlist', 'readProject', 'locate', 'searchParts', 'replacePart', 'renameNet', 'connectPin', 'placePart', 'moveParts', 'drawRouting', 'patchTrack', 'deleteTracks', 'renamePage', 'setCopperLayerCount', 'updatePcb', 'drawOutline', 'runDrc', 'runSchematicDrc', 'deleteParts', 'addKeepout', 'deleteCopper', 'export3d', 'pourNet', 'pourRegion', 'moveLabels', 'partPins', 'drawBlock', 'disconnectPin', 'movePart', 'renamePart', 'setSheetSize', 'extractDatasheet', 'probe', 'confirm', 'ask', 'readRules', 'writeRules', 'manufacturingFiles', 'listBoards', 'readBoardNetlist', 'readImage', 'placeImage', 'deleteImages', 'listImages'];
 export const LEGACY_METHODS: BridgeMethod[] = ['readNetlist', 'locate', 'searchParts', 'replacePart', 'confirm'];
 
 export async function dispatch(host: DesignHost, method: string, params: unknown[]): Promise<unknown> {

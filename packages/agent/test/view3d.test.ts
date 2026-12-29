@@ -71,6 +71,24 @@ describe('view_3d 渲染', () => {
 		expect(shoot(mesh, placed, board, 'from-right', [320, 240]).svg).toContain('>J1<');
 	});
 
+	it('四层板导出来是三片基材叠着：整叠都算板子，零件站在最上面那片上', () => {
+		const at = (p: Vec): Vec => [p[0] + 100, p[1] + 50, p[2]];
+		const mesh = parseObj([
+			cuboid([0, 0, -0.2], [30, 20, 0], at, 0, 'board'),
+			cuboid([0, 0, -1.4], [30, 20, -0.2], at, 8, 'board'),
+			cuboid([0, 0, -1.6], [30, 20, -1.4], at, 16, 'board'),
+			cuboid([1, 1, 0], [21, 19, 1], at, 24, 'chip'),
+			cuboid([22, 3, 0], [31, 9, 3.2], at, 32, 'usb'),
+			// 真机导出的薄片会原地重复几十次
+			...Array.from({ length: 20 }, (_, i) => cuboid([0, 0, -1.6], [30, 20, -1.4], at, 40 + 8 * i, 'board')),
+		].join('\n'));
+		const placed = place(mesh, board);
+		expect(placed.matched).toBe(true);
+		expect(placed.thickness).toBeCloseTo(1.6);
+		expect([...placed.board].filter(Boolean).length).toBe(23 * 12 + 4);
+		expect(Math.max(...[...placed.pos].filter((_, i) => i % 3 === 2))).toBeCloseTo(3.2);
+	});
+
 	it('只看几个件时框外的不画也不标', () => {
 		const mesh = parseObj(model(p => [p[0] + 100, p[1] + 50, p[2]]));
 		const placed = place(mesh, board);
