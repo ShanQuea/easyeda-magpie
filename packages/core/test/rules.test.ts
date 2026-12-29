@@ -659,3 +659,22 @@ describe('mOS-001 栅极驱动芯片', () => {
 		expect(run('MOS-001', s).map(f => f.refs[0])).toEqual(['Q3']);
 	});
 });
+
+describe('nET-005 排容、排阻的脚接错', () => {
+	const array = (nets: string[], params: Record<string, string> = { 'Number of Capacitors': '4' }) => new SnapshotBuilder().part('fuse', 'F1', nets, { mpn: 'CA0508KPX7R7BB104', params }).build();
+
+	it('接在同一边的两只脚上等于没装；接对面的、整颗用上的不报', () => {
+		const [f, ...rest] = run('NET-005', array(['+3V3', 'GND', '', '', '', '', '', '']));
+		expect(rest).toEqual([]);
+		expect(f).toMatchObject({ severity: 'error', refs: ['F1'] });
+		expect(f!.text.zh).toContain('1, 2 脚不是一对');
+		expect(run('NET-005', array(['+3V3', '', '', '', '', '', '', 'GND']))).toEqual([]);
+		expect(run('NET-005', array(['A', 'B', 'C', 'D', 'D1', 'C1', 'B1', 'A1']))).toEqual([]);
+	});
+
+	it('只有一联空着对面报警告；带公共端的、普通 8 脚芯片不查', () => {
+		expect(run('NET-005', array(['A', 'B', '', '', '', '', '', 'A1']))).toMatchObject([{ severity: 'warning' }]);
+		expect(run('NET-005', array(['A', 'B', '', '', '', '', '', ''], { 'Number of Resistors': '4', 'Circuit Type': '公共端' }))).toEqual([]);
+		expect(run('NET-005', array(['A', 'B', '', '', '', '', '', ''], {}))).toEqual([]);
+	});
+});

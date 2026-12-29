@@ -17,7 +17,7 @@ function esp32() {
 
 describe('没有 PCB 时 PCB 规则都不跑', () => {
 	it('只有原理图', () => {
-		for (const id of ['PCB-001', 'PCB-002', 'PCB-003', 'PCB-004', 'PCB-005', 'PCB-006', 'PCB-007', 'PCB-008', 'PCB-009'])
+		for (const id of ['PCB-001', 'PCB-002', 'PCB-003', 'PCB-004', 'PCB-005', 'PCB-006', 'PCB-007', 'PCB-008', 'PCB-009', 'PCB-010'])
 			expect(run(id, esp32())).toEqual([]);
 	});
 });
@@ -204,5 +204,21 @@ describe('pCB-009 过孔打在贴片焊盘上', () => {
 		const { built } = board();
 		built.board!.vias.push({ net: 'GND', x: 0, y: 0, drill: 0.3, diameter: 0.6 }, { net: 'GND', x: 0.5, y: 0.5, drill: 0.3, diameter: 0.6 }, { net: '+3V3', x: -3, y: -1.5, drill: 0.3, diameter: 0.6 });
 		expect(run('PCB-009', built)).toEqual([]);
+	});
+});
+
+describe('pCB-010 温度探头挨着发热的件', () => {
+	const s = new SnapshotBuilder()
+		.ic('U1', { VDD: '+3V3', GND: 'GND' }, { mpn: 'AHT20' })
+		.part('led', 'LED1', ['+5V', 'GND', 'D1', 'D2'], { mpn: 'WS2812B-2020' })
+		.ic('U2', { VIN: '+5V', GND: 'GND', VOUT: '+3V3' }, { mpn: 'AMS1117-3.3', params: { 'Output Voltage': '3.3V' } })
+		.build();
+	const at = (led: number, ldo: number) => run('PCB-010', new BoardBuilder(s).place('U1', 0, 0).place('LED1', led, 0).place('U2', 0, ldo).build());
+
+	it('旁边 5mm 内有彩灯或稳压芯片才报，说清楚是哪颗、多远', () => {
+		expect(at(4.5, 30)).toEqual([expect.objectContaining({ severity: 'warning', refs: ['U1', 'LED1'] })]);
+		expect(at(4.5, 30)[0]!.text.zh).toContain('LED1 只有 2.1mm');
+		expect(at(30, 5)[0]!.refs).toEqual(['U1', 'U2']);
+		expect(at(12, 20)).toEqual([]);
 	});
 });

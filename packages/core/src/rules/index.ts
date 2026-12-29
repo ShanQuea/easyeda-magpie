@@ -15,6 +15,7 @@ import net001 from './net-001-similar-names';
 import net002 from './net-002-single-pin';
 import net003 from './net-003-same-net';
 import net004 from './net-004-pin-name-net';
+import net005 from './net-005-array-pins';
 import pcb001 from './pcb-001-track-current';
 import pcb002 from './pcb-002-decoupling-distance';
 import pcb003 from './pcb-003-crystal-distance';
@@ -24,6 +25,7 @@ import pcb006 from './pcb-006-sync';
 import pcb007 from './pcb-007-drill-density';
 import pcb008 from './pcb-008-clearance';
 import pcb009 from './pcb-009-via-in-pad';
+import pcb010 from './pcb-010-sensor-heat';
 import pu001 from './pu-001-i2c-pullup';
 import pwr001 from './pwr-001-output-voltage';
 import pwr002 from './pwr-002-input-range';
@@ -48,6 +50,7 @@ export const builtinRules: AnyRule[] = [
 	net002,
 	net003,
 	net004,
+	net005,
 	dec001,
 	pu001,
 	adr001,
@@ -74,4 +77,5 @@ export const builtinRules: AnyRule[] = [
 	pcb007,
 	pcb008,
 	pcb009,
+	pcb010,
 ];
