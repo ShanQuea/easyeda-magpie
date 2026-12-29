@@ -2186,6 +2186,11 @@ describe('请求出错自动重试', () => {
 		expect(events).toEqual(['1:fetch failed', '2:Internal Server Error', '3:slow down']);
 	});
 
+	it('中转站挂了回一整页网页，只留状态码', async () => {
+		const page: Transport = async () => ({ status: 502, body: '<!DOCTYPE html>\n<html><title>Bad gateway</title></html>' });
+		await expect(createProvider({ provider: 'openai', apiKey: 'k', model: 'm' }, page).complete({ system: 's', messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], tools: [] })).rejects.toThrow(/^HTTP 502$/);
+	});
+
 	it('4xx 不重试，次数用完照样报错', async () => {
 		const events: string[] = [];
 		await expect(run(flaky([new LlmError('bad key', 401)]), events)).rejects.toThrow('bad key');

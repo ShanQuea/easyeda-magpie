@@ -148,7 +148,7 @@ export async function postStream(transport: Transport, url: string, headers: Rec
 			data = JSON.parse(res.body);
 		}
 		catch {
-			throw new LlmError(`HTTP ${res.status}: ${res.body.slice(0, 200)}`, res.status);
+			throw new LlmError(unreadable(res), res.status);
 		}
 		if (res.status >= 400)
 			throw new LlmError(data?.error?.message ?? data?.message ?? `HTTP ${res.status}`, res.status);
@@ -162,6 +162,10 @@ export async function postStream(transport: Transport, url: string, headers: Rec
 	return last;
 }
 
+function unreadable(res: { status: number; body: string }): string {
+	return /^\s*<(?:!doctype|html)/i.test(res.body) ? `HTTP ${res.status}` : `HTTP ${res.status}: ${res.body.slice(0, 200)}`;
+}
+
 async function request(transport: Transport, url: string, init: Parameters<Transport>[1]): Promise<any> {
 	const res = await transport(url, init);
 	let data: any;
@@ -169,7 +173,7 @@ async function request(transport: Transport, url: string, init: Parameters<Trans
 		data = JSON.parse(res.body);
 	}
 	catch {
-		throw new LlmError(`HTTP ${res.status}: ${res.body.slice(0, 200)}`, res.status);
+		throw new LlmError(unreadable(res), res.status);
 	}
 	if (res.status >= 400)
 		throw new LlmError(data?.error?.message ?? data?.message ?? `HTTP ${res.status}`, res.status);

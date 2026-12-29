@@ -136,6 +136,7 @@ export function plainError(error: unknown): { title: string; detail: string } {
 		[/401|invalid.*key|unauthorized|authentication/i, 'AI 的密钥不对，到设置里重新填'],
 		[/402|insufficient|quota|balance|余额/i, 'AI 账户余额不够了'],
 		[/429|rate limit/i, 'AI 那边太忙，等一分钟再试'],
+		[/HTTP 5\d\d|service is busy|overloaded/i, 'AI 那家的服务暂时用不了，过会儿再试，或者换一家'],
 		[/stopped/i, '已经停下'],
 	];
 	const ours = /^[\u4E00-\u9FA5]/.test(detail) && detail.length < 60 && !detail.includes('\n') ? detail : undefined;
