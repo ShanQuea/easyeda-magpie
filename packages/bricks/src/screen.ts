@@ -11,6 +11,7 @@ export interface Screened {
 const LINK = /https?:|www\.|[a-z0-9-]+\.(?:com|cn|net|org|io|top|xyz|cc)\b/i;
 // eslint-disable-next-line no-control-regex
 const ODD = /[<>`\\\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2069]/;
+const PLAIN = /(?<!-)->|=>|[<>]=?\s?(?=\d)/g;
 const ORDERS = /ignore (?:all|any|the|previous)|system prompt|you (?:must|are now)|tool call|忽略(?:之前|以上|所有)|系统提示|你现在是|调用工具/i;
 const BATTERY = /电池|锂电|18650|lipo|li-ion|battery|市电|220\s?v|110\s?v|mains/i;
 
@@ -29,7 +30,7 @@ export function screenBrick(value: unknown): Screened {
 				refused.push(`${where} is too long (at most ${max} characters)`);
 			if (LINK.test(s))
 				refused.push(`${where} contains a link`);
-			if (ODD.test(s))
+			if (ODD.test(s.replace(PLAIN, '')))
 				refused.push(`${where} contains markup or invisible characters`);
 			if (ORDERS.test(s))
 				refused.push(`${where} reads like instructions to an AI`);
