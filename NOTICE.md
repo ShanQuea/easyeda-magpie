@@ -9,6 +9,7 @@
 | `packages/sim/test/fixtures/g030-demo.hex` | 测试固件，用 ST 官方 HAL 编译，源码是 `g030-demo.c` | ST 的许可证 |
 | `packages/sim/test/fixtures/ch32v003-demo.hex` | 测试固件，用 [ch32fun](https://github.com/cnlohr/ch32fun) 编译，源码是 `ch32v003-demo.c` | MIT |
 | `apps/desktop/schematics`、`gifts`、`shelf` | 从嘉立创EDA 导出的原理图、板子 3D 和渲染图 | 里面的器件符号、封装、3D 模型归原作者，不在 MIT 授权范围内 |
+| `community/bricks` | 大家发布的电路积木 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.zh-hans)，归各自的作者 |
 
 npm 依赖没有放进仓库。打安装包时会把用到的每个包的许可证原文收进 `THIRD_PARTY_NOTICES.md`。
 
