@@ -9,6 +9,8 @@ export type SimPart
 		| { kind: 'led'; id: string; label: string; pin: number; at: Pt; color: string; refs?: string[] }
 		| { kind: 'oled'; id: string; label: string; address: number; at: Pt; width: number; height: number; refs?: string[] }
 		| { kind: 'sensor'; id: string; label: string; model: 'aht20'; address: number; at: Pt; refs?: string[] }
+		/** 带电池的时钟芯片 */
+		| { kind: 'clock'; id: string; label: string; model: string; address: number; at: Pt; refs?: string[] }
 		| { kind: 'mcu'; id: string; label: string; model: string; at: Pt; refs?: string[] };
 
 export interface SimBoard {
@@ -44,7 +46,7 @@ export interface SimLayoutOptions {
 	compiled?: SimBoard['compiled'];
 }
 
-const SIZE = { mcu: [13.2, 16.6], oled: [24, 13], button: [6, 6], led: [3, 3], sensor: [4, 4], buzzer: [8.5, 8.5], motor: [10, 10], knob: [10, 10] } as const;
+const SIZE = { mcu: [13.2, 16.6], oled: [24, 13], button: [6, 6], led: [3, 3], sensor: [4, 4], clock: [6, 6], buzzer: [8.5, 8.5], motor: [10, 10], knob: [10, 10] } as const;
 
 /** 要印字时主控往下让出来的高度 */
 const TEXT_ROOM = 8;
@@ -57,7 +59,7 @@ function autoPlace(outline: Pt[], kinds: Array<{ id: string; kind: keyof typeof 
 	const mcu = of('mcu');
 	const oled = of('oled');
 	const buttons = down ? [] : of('button');
-	const sides = [...down ? of('button') : [], ...of('led'), ...of('sensor'), ...of('buzzer'), ...of('motor'), ...of('knob')];
+	const sides = [...down ? of('button') : [], ...of('led'), ...of('sensor'), ...of('clock'), ...of('buzzer'), ...of('motor'), ...of('knob')];
 	const mcuH = mcu.length ? SIZE.mcu[1] : 0;
 	mcu.forEach((k, i) => (at[k.id] = [cx + i * 16, cy]));
 	oled.forEach((k, i) => (at[k.id] = [cx + (i - (oled.length - 1) / 2) * 27, cy + mcuH / 2 + 3 + SIZE.oled[1] / 2 + 2]));
@@ -106,7 +108,7 @@ export function layoutSimBoard(devices: SimDevice[], options: SimLayoutOptions):
 		: { width: Math.max(60, contentHeight + 10), height: contentHeight + 4 });
 	const [, , w, h] = bbox(outline);
 	const others = devices.filter(d => d.model !== 'ws2812');
-	const kindOf = (d: SimDevice): keyof typeof SIZE | undefined => (d.model === 'ssd1306' ? 'oled' : d.model === 'aht20' ? 'sensor' : d.model === 'button' ? 'button' : d.model === 'led' ? 'led' : d.model === 'buzzer' || d.model === 'motor' || d.model === 'knob' ? d.model : /^esp32|^rp2040|^atmega|^stm32|^ch32|mcu/.test(d.model) ? 'mcu' : undefined);
+	const kindOf = (d: SimDevice): keyof typeof SIZE | undefined => (d.model === 'ssd1306' ? 'oled' : d.model === 'aht20' ? 'sensor' : /^(?:ds3231|ds1307|pcf8563)$/.test(d.model) ? 'clock' : d.model === 'button' ? 'button' : d.model === 'led' ? 'led' : d.model === 'buzzer' || d.model === 'motor' || d.model === 'knob' ? d.model : /^esp32|^rp2040|^atmega|^stm32|^ch32|mcu/.test(d.model) ? 'mcu' : undefined);
 	const words = !options.scene && !Object.keys(options.placed ?? {}).length ? options.text?.trim() : undefined;
 	const auto = autoPlace(outline, others.flatMap(d => (kindOf(d) && !options.placed?.[d.instance]?.length ? [{ id: d.instance, kind: kindOf(d)! }] : [])), ledCount >= 6 ? 6 : 2, words ? TEXT_ROOM / 2 : 0);
 	const point = (d: SimDevice): Pt => options.placed?.[d.instance]?.[0] ?? auto[d.instance] ?? [w / 2, h / 2];
@@ -149,6 +151,10 @@ export function layoutSimBoard(devices: SimDevice[], options: SimLayoutOptions):
 		else if (kind === 'sensor' && d.address !== undefined) {
 			parts.push({ kind: 'sensor', id: d.instance, label: label(d), model: 'aht20', address: d.address, at: point(d), ...d.refs && { refs: d.refs } });
 			i2c.push({ address: d.address, model: 'aht20', ...busPins(d) });
+		}
+		else if (kind === 'clock' && d.address !== undefined) {
+			parts.push({ kind: 'clock', id: d.instance, label: label(d), model: d.model, address: d.address, at: point(d), ...d.refs && { refs: d.refs } });
+			i2c.push({ address: d.address, model: d.model, ...busPins(d) });
 		}
 		else {
 			notes.push(zh ? `${label(d)}：还不会模拟` : `${label(d)}: not simulated yet`);

@@ -10,7 +10,104 @@ export interface I2cDevice {
 	set: (values: Record<string, number>) => void;
 }
 
-export function createI2cDevices(list: Array<{ address: number; model: string }>, nowMs: () => number, emit: (event: SimEvent) => void): Map<number, I2cDevice> {
+export interface ClockStart { at: number; lost?: boolean }
+
+export function createI2cDevices(list: Array<{ address: number; model: string }>, nowMs: () => number, emit: (event: SimEvent) => void, clock?: ClockStart): Map<number, I2cDevice> {
+	const clockChip = (address: number, model: string): I2cDevice => {
+		const pcf = model === 'pcf8563';
+		const base = pcf ? 2 : 0;
+		const [DAY, WEEK] = pcf ? [3, 4] : [4, 3];
+		const size = pcf ? 16 : model === 'ds1307' ? 64 : 19;
+		const regs = new Uint8Array(size);
+		let offset = (clock?.lost ? Date.UTC(2000, 0, 1) : clock?.at ?? Date.now() - new Date().getTimezoneOffset() * 60000) - nowMs();
+		let lost = !!clock?.lost;
+		let weekShift = 0;
+		let half = false;
+		let at = 0;
+		let first = true;
+		let pending: number[] | undefined;
+		/** 读的时候先锁住，免得读到一半进位 */
+		let latched: number[] = [];
+		if (model === 'ds3231') {
+			regs[0x0E] = 0x1C;
+			regs[0x11] = 25;
+		}
+		const bcd = (n: number) => (Math.floor(n / 10) << 4) | (n % 10);
+		const num = (b: number) => (b >> 4) * 10 + (b & 15);
+		const fields = () => {
+			const d = new Date(offset + nowMs());
+			const h = d.getUTCHours();
+			const out = [bcd(d.getUTCSeconds()), bcd(d.getUTCMinutes()), half ? 0x40 | (h >= 12 ? 0x20 : 0) | bcd(h % 12 || 12) : bcd(h), 0, 0, bcd(d.getUTCMonth() + 1), bcd(d.getUTCFullYear() % 100)];
+			out[DAY] = bcd(d.getUTCDate());
+			out[WEEK] = pcf ? (d.getUTCDay() + weekShift) % 7 : (d.getUTCDay() + weekShift) % 7 + 1;
+			if (lost && pcf)
+				out[0]! |= 0x80;
+			return out;
+		};
+		const commit = () => {
+			if (!pending)
+				return;
+			const f = pending;
+			pending = undefined;
+			const hour = f[2]!;
+			half = !pcf && !!(hour & 0x40);
+			const h = half ? num(hour & 0x1F) % 12 + (hour & 0x20 ? 12 : 0) : num(hour & 0x3F);
+			const was = offset + nowMs();
+			const next = Date.UTC(2000 + num(f[6]!), Math.max(1, num(f[5]! & 0x1F)) - 1, Math.max(1, num(f[DAY]! & 0x3F)), h, num(f[1]! & 0x7F), num(f[0]! & 0x7F));
+			offset = next - nowMs();
+			const day = new Date(next).getUTCDay();
+			weekShift = ((pcf ? f[WEEK]! & 7 : (f[WEEK]! & 7) - 1) - day + 14) % 7;
+			if (pcf || model === 'ds1307')
+				lost = false;
+			emit({ type: 'clock', address, at: next, was });
+		};
+		return {
+			start: (read) => {
+				commit();
+				if (read)
+					latched = fields();
+				else
+					first = true;
+			},
+			write: (byte) => {
+				if (first) {
+					at = byte % size;
+					first = false;
+					return;
+				}
+				const k = at - base;
+				if (k >= 0 && k < 7) {
+					pending ??= fields();
+					pending[k] = byte;
+				}
+				else {
+					regs[at] = byte;
+					if (model === 'ds3231' && at === 0x0F && !(byte & 0x80))
+						lost = false;
+				}
+				at = (at + 1) % size;
+			},
+			read: () => {
+				const k = at - base;
+				let out = k >= 0 && k < 7 ? latched[k]! : regs[at]!;
+				if (model === 'ds3231' && at === 0x0F)
+					out = (out & 0x7F) | (lost ? 0x80 : 0);
+				if (model === 'ds1307' && at === 0 && lost)
+					out |= 0x80;
+				at = (at + 1) % size;
+				return out;
+			},
+			stop: commit,
+			flush: () => {},
+			set: (values) => {
+				if (values.time !== undefined) {
+					const now = offset + nowMs();
+					offset += Math.floor(now / 86400000) * 86400000 + values.time * 1000 - now;
+				}
+				offset += values.skip ?? 0;
+			},
+		};
+	};
 	const aht20 = (): I2cDevice => {
 		let temperature = 25;
 		let humidity = 50;
@@ -178,6 +275,8 @@ export function createI2cDevices(list: Array<{ address: number; model: string }>
 			devices.set(device.address, aht20());
 		else if (device.model === 'ssd1306')
 			devices.set(device.address, ssd1306(device.address));
+		else if (/^(?:ds3231|ds1307|pcf8563)$/.test(device.model))
+			devices.set(device.address, clockChip(device.address, device.model));
 	}
 	return devices;
 }

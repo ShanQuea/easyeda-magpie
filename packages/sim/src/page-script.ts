@@ -12,6 +12,7 @@ export interface PageLib {
 	prepareFirmware: (source: string) => { code: string; lineMap: number[] };
 	mapTraceback: (text: string, lineMap: number[]) => string;
 	createHardware: (config: Parameters<typeof import('./engine').createHardware>[0]) => Hardware;
+	createI2cDevices: typeof import('./i2c-devices').createI2cDevices;
 	runFirmware: (mp: any, hw: Hardware, source: string, shims: Record<string, string>, prepare: PageLib['prepareFirmware'], map: PageLib['mapTraceback']) => Promise<RunResult>;
 	shims: Record<string, string>;
 	/** 能跑编译固件的主控才有 */
@@ -120,7 +121,13 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 
 	const buttonPins = board.parts.flatMap(p => (p.kind === 'button' ? [p.pin] : []));
 	const sensorValues = new Map<number, { temperature: number; humidity: number }>();
+	const clockShift = new Map<number, number>();
+	const localNow = () => Date.now() - new Date().getTimezoneOffset() * 60000;
+	const clockStart = () => [...clockShift.values()].map(shift => ({ at: localNow() + shift }))[0];
 	const readingText = (address: number) => {
+		const shift = clockShift.get(address);
+		if (shift !== undefined)
+			return new Date(localNow() + shift).toISOString().slice(11, 16);
 		const v = sensorValues.get(address);
 		return v ? `${v.temperature.toFixed(1)}°C ${Math.round(v.humidity)}%` : '';
 	};
@@ -247,7 +254,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				oleds.set(part.address, { image, canvas: doc.createElement('canvas') });
 				labelOf(x, Y(y) + sh / 2 + 4, part.label);
 			}
-			else if (part.kind === 'sensor') {
+			else if (part.kind === 'sensor' || part.kind === 'clock') {
 				const [x, y] = part.at;
 				svgEl('rect', { 'x': x - 1.5, 'y': Y(y) - 1.5, 'width': 3, 'height': 3, 'rx': 0.3, 'fill': '#222', 'stroke': '#888', 'stroke-width': 0.12 }, partsLayer);
 				labelOf(x, Y(y) - 2.4, part.label);
@@ -410,7 +417,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				tag(g, `${base} · ${t('不在板上', 'off the board')}`, 'warn');
 			else if (part.kind !== 'ws2812')
 				tag(g, base);
-			if (part.kind === 'sensor')
+			if (part.kind === 'sensor' || part.kind === 'clock')
 				readings.set(part.address, tag(g, readingText(part.address), 'reading'));
 		}
 		const offBoard = board.parts.flatMap(part => groupsOf(part).flatMap((g, i) => (g >= 0 && !onBoard(g) ? [part.refs![i]!] : [])));
@@ -1044,6 +1051,29 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 			view.reading(s.address);
 		}
 	}
+	for (const part of board.parts) {
+		if (part.kind !== 'clock')
+			continue;
+		clockShift.set(part.address, 0);
+		const box = panel(t('时钟芯片', 'Clock chip'), false, true);
+		box.append(el('p', { class: 'hint' }, t('想试闹钟，把时间拨到响之前一点', 'To try an alarm, set the time to just before it')));
+		const row = el('div', { class: 'row' });
+		const input = el('input', { 'id': `clock-${part.address}`, 'type': 'time', 'step': '1', 'value': readingText(part.address), 'aria-label': t('时间', 'Time') });
+		const set = el('button', {}, t('拨过去', 'Set'));
+		set.addEventListener('click', () => {
+			const [h = 0, m = 0, s = 0] = input.value.split(':').map(Number);
+			const time = h * 3600 + m * 60 + s;
+			const today = localNow() + (clockShift.get(part.address) ?? 0);
+			clockShift.set(part.address, Math.floor(today / 86400000) * 86400000 + time * 1000 - localNow());
+			current?.hw.setSensor(part.address, { time });
+			chipRun?.chip.setSensor(part.address, { time });
+			view.reading(part.address);
+		});
+		row.append(input, set);
+		box.append(row);
+		view.reading(part.address);
+		setInterval(() => view.reading(part.address), 1000);
+	}
 	if (buttonPins.length) {
 		const box = panel(t('按键', 'Buttons'), false, true);
 		box.append(el('p', { class: 'hint' }, t('点住板子上的按键，或者按下面的按钮、键盘数字键 1、2…', 'Hold a button on the board, or use the buttons below or number keys 1, 2…')));
@@ -1253,6 +1283,8 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 			feel.has(event.pin) ? feel.get(event.pin)!(event.freq, event.duty) : view.level(event.pin, event.duty);
 		else if (event.type === 'oled')
 			view.oled(event);
+		else if (event.type === 'clock')
+			clockShift.set(event.address, event.at - localNow());
 		else if (event.type === 'uart')
 			chipRun ? stream(event.text) : write(event.text);
 		else if (event.type === 'reset')
@@ -1279,7 +1311,7 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 		view.clear();
 		quiet();
 		write(t('— 开始运行 —', '— started —'), 'muted');
-		const hw = lib.createHardware({ clock: 'real', buttons: buttonPins, i2c: board.i2c, onEvent });
+		const hw = lib.createHardware({ clock: 'real', buttons: buttonPins, i2c: board.i2c, createDevices: lib.createI2cDevices, clockStart: clockStart(), onEvent });
 		for (const [address, values] of sensorValues)
 			hw.setSensor(address, values);
 		for (const [pin, value] of knobValues)
@@ -1330,7 +1362,7 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 		quiet();
 		write(t(`— 从头运行固件 ${fileName}（${lib.chip.name} 芯片模拟） —`, `— running ${fileName} from reset (${lib.chip.name} chip simulation) —`), 'muted');
 		const strips = board.parts.flatMap(p => (p.kind === 'ws2812' ? [p.pin] : []));
-		const chip = lib.chip.create(module, image, { buttons: buttonPins, strips, i2c: board.i2c, ...board.clock && { clock: board.clock }, onEvent });
+		const chip = lib.chip.create(module, image, { buttons: buttonPins, strips, i2c: board.i2c, ...board.clock && { clock: board.clock }, clockStart: clockStart(), onEvent });
 		for (const [address, values] of sensorValues)
 			chip.setSensor(address, values);
 		for (const [pin, value] of knobValues)

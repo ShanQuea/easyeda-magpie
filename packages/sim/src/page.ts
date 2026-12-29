@@ -46,6 +46,7 @@ aside { overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-
 .panel h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .slider { display: grid; grid-template-columns: 96px 1fr 56px; gap: 8px; align-items: center; margin: 6px 0; font-size: 13px; }
 .slider b { text-align: right; color: #7ee787; }
+input[type=time] { background: #0b0f14; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font: inherit; }
 .hint { margin: 0; color: var(--muted); font-size: 13px; }
 .console { margin: 0; height: 180px; overflow-y: auto; background: #0b0f14; border-radius: 8px; padding: 8px; font: 12px/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: pre-wrap; }
 .console .error { color: #f85149; }
@@ -131,13 +132,13 @@ export function buildSimPage(board: SimBoard, runtime?: SimRuntime): string {
 		`const prepareFirmware = (${prepareFirmware.toString()});`,
 		`const mapTraceback = (${mapTraceback.toString()});`,
 		`const createHardware = (${createHardware.toString()});`,
+		`const createI2cDevices = (${createI2cDevices.toString()});`,
 		`const runFirmware = (${runFirmware.toString()});`,
 		`const simPage = (${simPage.toString()});`,
 		`const shims = ${json(PYTHON_SHIMS)};`,
 		'const read = id => JSON.parse(document.getElementById(id).textContent);',
 		...board.chip === 'rp2040'
 			? [
-					`const createI2cDevices = (${createI2cDevices.toString()});`,
 					`const readFirmware = (${readFirmware.toString()});`,
 					`const createRp2040 = (${createRp2040.toString()});`,
 					`const bootrom = ${json(RP2040_BOOTROM_B64)};`,
@@ -145,21 +146,19 @@ export function buildSimPage(board: SimBoard, runtime?: SimRuntime): string {
 				]
 			: board.chip === 'atmega328p'
 				? [
-						`const createI2cDevices = (${createI2cDevices.toString()});`,
 						`const readFirmware = (${readAvrFirmware.toString()});`,
 						`const createAvr = (${createAvr.toString()});`,
 						'const chip = { name: "ATmega328P", cdn: "https://cdn.jsdelivr.net/npm/avr8js@0.21.1/+esm", accept: ".hex,.elf", read: readFirmware, create: (module, image, config) => createAvr(module, image, config, createI2cDevices) };',
 					]
 				: board.chip === 'stm32g030' || board.chip === 'ch32v003'
 					? [
-							`const createI2cDevices = (${createI2cDevices.toString()});`,
 							`const readFirmware = (${readMcu32Firmware.toString()});`,
 							`const createRv32 = (${createRv32.toString()});`,
 							`const createMcu32 = (${createMcu32.toString()});`,
 							`const chip = { name: ${json(board.chip === 'ch32v003' ? 'CH32V003' : 'STM32G030F6')}, cdn: ${json(board.chip === 'ch32v003' ? 'data:text/javascript,export default 0' : 'https://cdn.jsdelivr.net/npm/rp2040js@1.4.3/dist/esm/index.js')}, accept: ".hex,.elf,.bin", read: (bytes, name, zh) => readFirmware(bytes, name, zh, ${json(board.chip)}), create: (module, image, config) => createMcu32(module, image, config, createI2cDevices, createRv32) };`,
 						]
 					: ['const chip = undefined;'],
-		'simPage(read("board"), read("runtime"), { prepareFirmware, mapTraceback, createHardware, runFirmware, shims, chip });',
+		'simPage(read("board"), read("runtime"), { prepareFirmware, mapTraceback, createHardware, createI2cDevices, runFirmware, shims, chip });',
 	].join('\n');
 	if (/<\/script/i.test(lib))
 		throw new Error('simulator script contains a closing script tag');

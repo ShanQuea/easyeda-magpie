@@ -121,6 +121,8 @@ export interface ChipConfig {
 	/** 接了 WS2812 灯串的引脚 */
 	strips?: number[];
 	i2c?: Array<{ address: number; model: string; sda?: number; scl?: number }>;
+	/** 上电时时钟芯片走到哪了 */
+	clockStart?: import('./i2c-devices').ClockStart;
 	onEvent?: (event: SimEvent) => void;
 }
 
@@ -130,7 +132,7 @@ export interface Chip {
 	now: () => number;
 	press: (pin: number, down: boolean) => void;
 	setAdc: (pin: number, value: number) => void;
-	setSensor: (address: number, values: { temperature?: number; humidity?: number }) => void;
+	setSensor: (address: number, values: { temperature?: number; humidity?: number; time?: number; skip?: number }) => void;
 	/** 往 USB 虚拟串口和串口 0 送字 */
 	send: (text: string) => void;
 	/** 执行了多少条指令（测速用） */
@@ -317,7 +319,7 @@ export function createRp2040(lib: any, bootrom: string, image: FirmwareImage, co
 		sliceStart = clock.nanos;
 	};
 
-	devices = createDevices(config.i2c ?? [], nowMs, emit);
+	devices = createDevices(config.i2c ?? [], nowMs, emit, config.clockStart);
 	for (const i2c of mcu.i2c as any[]) {
 		let current: Device | undefined;
 		i2c.onStart = () => i2c.completeStart();

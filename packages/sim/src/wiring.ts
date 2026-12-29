@@ -51,6 +51,11 @@ function portPin(name: string): number | undefined {
 	return port && Number(port[2]) < 16 ? (port[1]!.toUpperCase().charCodeAt(0) - 65) * 16 + Number(port[2]) : undefined;
 }
 
+function clockModel(c: Component): { model: string; address: number } | undefined {
+	const model = /\b(DS3231|DS1307|PCF8563)/i.exec(`${c.mpn ?? ''} ${c.description ?? ''}`)?.[1]?.toLowerCase();
+	return model ? { model, address: model === 'pcf8563' ? 0x51 : 0x68 } : undefined;
+}
+
 const isGround = (net: string | undefined) => !!net && /GND|VSS/i.test(net);
 
 export function findWiring(components: Component[], library: BrickLibrary, locale: 'zh' | 'en' = 'zh'): Wiring {
@@ -212,6 +217,15 @@ export function findWiring(components: Component[], library: BrickLibrary, local
 	for (const c of components) {
 		if (mcus.includes(c) || isStripLed(c))
 			continue;
+		const clock = c.kind === 'ic' ? clockModel(c) : undefined;
+		if (clock) {
+			const [sda, scl] = [/^SDA/i, /^SCL/i].map(re => traceGpio(c.pins.find(p => re.test(p.name.trim()))?.net));
+			if (sda === undefined || scl === undefined)
+				unwired(c.ref, zh ? '时钟芯片' : 'clock chip');
+			else
+				devices.push({ instance: c.ref, brick: '', name: { zh: `时钟芯片 ${clock.model.toUpperCase()}`, en: `${clock.model.toUpperCase()} clock chip` }, count: 1, model: clock.model, pins: { SDA: sda, SCL: scl }, address: clock.address, refs: [c.ref] });
+			continue;
+		}
 		const brick = byMain.get(c.lcsc ?? '');
 		const part = brick && mainPart(brick);
 		const model = brick?.sim?.model ?? (c.kind === 'switch' ? 'button' : c.kind === 'led' ? 'led' : undefined);

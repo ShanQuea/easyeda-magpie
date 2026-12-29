@@ -2,7 +2,8 @@ export type SimEvent
 	= | { type: 'pin'; pin: number; value: number }
 		| { type: 'pwm'; pin: number; freq: number; duty: number }
 		| { type: 'neopixel'; pin: number; colors: number[][] }
-		| { type: 'oled'; address: number; width: number; height: number; data: string; on: boolean; contrast: number; invert: boolean }
+		| { type: 'oled'; address: number; width: number; height: number; data: string; on: boolean; contrast: number; invert: boolean; words?: string[] }
+		| { type: 'clock'; address: number; at: number; was: number }
 		| { type: 'uart'; id: number; text: string }
 		| { type: 'reset' };
 
@@ -14,6 +15,10 @@ export interface HardwareConfig {
 	clock?: 'real' | 'virtual';
 	/** 虚拟时钟到这个毫秒数就停 */
 	until?: number;
+	/** 时钟芯片这类按字节模拟的设备 */
+	createDevices?: typeof import('./i2c-devices').createI2cDevices;
+	/** 上电时时钟芯片走到哪了 */
+	clockStart?: import('./i2c-devices').ClockStart;
 	onEvent?: (event: SimEvent) => void;
 }
 
@@ -22,7 +27,7 @@ export interface Hardware {
 	now: () => number;
 	press: (pin: number, down: boolean) => void;
 	setAdc: (pin: number, value: number) => void;
-	setSensor: (address: number, values: { temperature?: number; humidity?: number }) => void;
+	setSensor: (address: number, values: { temperature?: number; humidity?: number; time?: number; skip?: number }) => void;
 	/** 虚拟时钟到 t 毫秒时执行 */
 	at: (t: number, run: () => void) => void;
 	stop: () => void;
@@ -53,6 +58,9 @@ export function createHardware(config: HardwareConfig): Hardware {
 	const sensors = new Map<number, { model: string; temperature: number; humidity: number; measuring: number; reg: number }>();
 	for (const device of config.i2c ?? [])
 		sensors.set(device.address, { model: device.model, temperature: 25, humidity: 50, measuring: -1, reg: 0 });
+	const clocks = config.createDevices?.((config.i2c ?? []).filter(d => /^(?:ds3231|ds1307|pcf8563)$/.test(d.model)), now, emit, config.clockStart);
+	/** 这一屏写了哪些字 */
+	let words: string[] = [];
 
 	const pin = (id: number) => {
 		let p = pins.get(id);
@@ -157,6 +165,13 @@ export function createHardware(config: HardwareConfig): Hardware {
 			if (!device)
 				return -1;
 			const bytes = hexToBytes(String(hex));
+			const clock = clocks?.get(address);
+			if (clock) {
+				clock.start(false);
+				bytes.forEach(clock.write);
+				clock.stop();
+				return bytes.length;
+			}
 			if (device.model === 'aht20' && bytes[0] === 0xAC)
 				device.measuring = now();
 			if (bytes.length)
@@ -167,6 +182,11 @@ export function createHardware(config: HardwareConfig): Hardware {
 			const device = sensors.get(address);
 			if (!device)
 				return null;
+			const clock = clocks?.get(address);
+			if (clock) {
+				clock.start(true);
+				return toHex(Array.from({ length: n }, clock.read));
+			}
 			if (device.model === 'aht20') {
 				const busy = device.measuring >= 0 && now() - device.measuring < 75 ? 0x80 : 0;
 				const rh = Math.round(Math.min(100, Math.max(0, device.humidity)) / 100 * 1048576);
@@ -183,7 +203,11 @@ export function createHardware(config: HardwareConfig): Hardware {
 			return toHex(Array.from({ length: n }, () => 0));
 		},
 		oled_show: (address: number, width: number, height: number, hex: string, on: number, contrast: number, invert: number) => {
-			emit({ type: 'oled', address, width, height, data: String(hex), on: !!on, contrast, invert: !!invert });
+			emit({ type: 'oled', address, width, height, data: String(hex), on: !!on, contrast, invert: !!invert, ...words.length && { words } });
+			words = [];
+		},
+		oled_text: (text: string) => {
+			words.push(String(text));
 		},
 		uart: (id: number, hex: string) => {
 			const text = hexToBytes(String(hex)).map(b => String.fromCharCode(b)).join('');
@@ -214,6 +238,7 @@ export function createHardware(config: HardwareConfig): Hardware {
 			const device = sensors.get(address);
 			if (device)
 				Object.assign(device, values);
+			clocks?.get(address)?.set(values as Record<string, number>);
 		},
 		at: (t, run) => {
 			timers.push({ t, run });

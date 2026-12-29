@@ -175,7 +175,7 @@ export function createAvr(lib: any, image: FirmwareImage, config: ChipConfig, cr
 	for (let pin = 0; pin < PINS; pin++)
 		watch(pin);
 
-	const devices = createDevices((config.i2c ?? []).filter(d => (d.sda ?? 18) === 18 && (d.scl ?? 19) === 19), nowMs, emit);
+	const devices = createDevices((config.i2c ?? []).filter(d => (d.sda ?? 18) === 18 && (d.scl ?? 19) === 19), nowMs, emit, config.clockStart);
 	const twi = new lib.AVRTWI(cpu, lib.twiConfig, freq);
 	let current: I2cDevice | undefined;
 	const after = (clocks: number, done: () => void) => cpu.addClockEvent(done, Math.max(1, Math.round(clocks * freq / twi.sclFrequency)));

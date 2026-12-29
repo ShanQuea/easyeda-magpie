@@ -949,7 +949,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		});
 	}
 
-	const devices = createDevices(config.i2c ?? [], nowMs, emit);
+	const devices = createDevices(config.i2c ?? [], nowMs, emit, config.clockStart);
 	const wired = new Map((config.i2c ?? []).map(d => [d.address, d]));
 	const reach = (address: number): I2cDevice | undefined => {
 		const d = wired.get(address);

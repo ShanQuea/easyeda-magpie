@@ -565,6 +565,10 @@ class SSD1306(framebuf.FrameBuffer):
     def rotate(self, r):
         pass
 
+    def text(self, s, x, y, c=1):
+        simhw.oled_text(s)
+        super().text(s, x, y, c)
+
     def show(self):
         simhw.oled_show(self._addr, self.width, self.height, self.buffer.hex(), self._on, self._contrast, self._invert)
 

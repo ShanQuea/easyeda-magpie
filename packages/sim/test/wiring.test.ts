@@ -1,7 +1,7 @@
 import type { Component, ComponentKind } from '@jlc-magpie/model';
 import { builtinLibrary } from '@jlc-magpie/bricks';
 import { describe, expect, it } from 'vitest';
-import { findWiring, packScene } from '../src';
+import { findWiring, layoutSimBoard, packScene } from '../src';
 
 function part(ref: string, kind: ComponentKind, lcsc: string | undefined, pins: Array<[string, string, string?]>, mpn?: string): Component {
 	return { ref, kind, lcsc, mpn, partClass: 'basic', inBom: true, params: {}, pins: pins.map(([number, name, net]) => ({ number, name, ...net && { net } })) };
@@ -30,6 +30,16 @@ describe('从网表认接线', () => {
 		expect(byModel('ssd1306')).toEqual([expect.objectContaining({ pins: { SDA: 0, SCL: 1 }, address: 0x3C, refs: ['J1'] })]);
 		expect(byModel('led')).toEqual([expect.objectContaining({ pins: { IO: 2 }, refs: ['D9'] })]);
 		expect(w.problems).toEqual([expect.stringMatching(/^SW2 没接到 U1 的引脚上/)]);
+	});
+
+	it('时钟芯片按型号认，AI 自己拼的积木也行；没接上的照实说', () => {
+		const rtc = (sda: string) => part('U5', 'ic', 'C722467', [['2', 'VCC', '3V3'], ['5', 'GND', 'GND'], ['6', 'VBAT', 'BAT'], ['7', 'SDA', sda], ['8', 'SCL', 'SCL']], 'DS3231MZ+');
+		const w = findWiring([...netlist, rtc('SDA')], builtinLibrary());
+		expect(w.devices.find(d => d.model === 'ds3231')).toMatchObject({ pins: { SDA: 0, SCL: 1 }, address: 0x68, refs: ['U5'] });
+		const board = layoutSimBoard(w.devices, { title: '钟', firmware: '', locale: 'zh' });
+		expect(board.i2c).toContainEqual({ address: 0x68, model: 'ds3231', sda: 0, scl: 1 });
+		expect(board.notes.join()).not.toContain('U5');
+		expect(findWiring([...netlist, rtc('ELSE')], builtinLibrary()).problems.join()).toContain('U5');
 	});
 
 	it('认得 RP2040：芯片（GPIO26_ADC0 这种脚名）和树莓派 Pico 模块（GP2）', () => {
