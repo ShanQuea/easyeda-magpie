@@ -9,7 +9,7 @@ export default antfu({
 
 	typescript: true,
 
-	ignores: ['**/dist/', 'coverage/', 'fixtures/', 'docs/rules.md', '**/*.snap.*'],
+	ignores: ['**/dist/', 'coverage/', 'apps/desktop/shell/{target,gen,runtime}/', 'apps/desktop/gifts/', 'apps/desktop/shelf/', '**/fixtures/', 'docs/rules.md', '**/*.snap.*'],
 
 	rules: {
 		'no-console': ['warn', { allow: ['log', 'warn', 'error'] }],
