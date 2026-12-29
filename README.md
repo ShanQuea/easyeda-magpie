@@ -157,17 +157,18 @@ npm run dev
 | `npx tsx examples/play.ts` | 一句话做盏灯，让程序跑起来，再改颜色，最后塞段坏程序 | 7 个 `✓`。灯会亮，按键有反应，坏程序会报错 |
 | `npx tsx examples/brick.ts` | 往社区交三块积木，一好两坏 | 3 个 `✓`。好的收下，坏的退回并说明原因 |
 | `npx tsx examples/ask.ts` | 让 AI 把灯换成暖色、字改成「晚安」，再撤销 | 4 个 `✓`。只改说到的，撤销就回到原样 |
+| `npx tsx examples/board.ts` | 让 AI 从一句话画完一块板：桌面气象站兼闹钟 | 4 个 `✓`。原理图和板子都有，线全接通，供电够用，零件接得对；最后一行是工程在哪，能用嘉立创EDA 打开 |
 
-前三个不用接 AI，也不用装嘉立创EDA。第四个要先在软件里接好 AI。
+前三个不用接 AI，也不用装嘉立创EDA。后两个要先在软件里接好 AI，第五个还要装好嘉立创EDA 专业版。
 
-**模型实跑记录**：2026-12-29，版本 `c0bcd05`，都是跑 `npx tsx examples/ask.ts`。
+**模型实跑记录**：2026-12-29，版本 `bd53add`，都是跑 `npx tsx examples/board.ts`，每家一次。
 
-| 厂商 | 模型 | 结果 | 用时 |
-| --- | --- | --- | ---: |
-| DeepSeek | `deepseek-flash` | 4 个 `✓` | 7 秒 |
-| OpenAI | `gpt-6-sol` | 4 个 `✓` | 7 秒 |
-| Google | `gemini-3.8-flash` | 4 个 `✓` | 26 秒 |
-| xAI | `grok-4.7-fast` | 4 个 `✓` | 8 秒 |
+| 厂商 | 模型 | 结果 | 画出来的板子 |
+| --- | --- | --- | --- |
+| DeepSeek | `deepseek-flash` | 4 个 `✓` | 54 个零件，76 × 57 mm |
+| OpenAI | `gpt-6.3-astra` | 4 个 `✓` | 53 个零件，76 × 56 mm |
+| Google | `gemini-4-neon` | 4 个 `✓` | 54 个零件，71 × 53 mm |
+| xAI | `grok-4.7-fast` | 4 个 `✓` | 54 个零件，79 × 59 mm |
 
 DeepSeek 走官方接口，另外三家走第三方兼容接口。想换一家试，到软件的「AI」里换掉主设计师，再跑一遍。
 
