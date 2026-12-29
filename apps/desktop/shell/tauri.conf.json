@@ -2,7 +2,7 @@
 	"$schema": "https://schema.tauri.app/config/2",
 	"productName": "灵鹊",
 	"mainBinaryName": "magpie",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"identifier": "cn.jlcmagpie.desktop",
 	"build": { "frontendDist": "./splash" },
 	"app": { "windows": [], "security": { "csp": "default-src 'none'; style-src 'unsafe-inline'" } },
