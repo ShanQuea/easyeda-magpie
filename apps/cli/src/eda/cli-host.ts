@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { readProofs, readUserBricks, saveProof, saveUserBrick } from '@jlc-magpie/bricks/node';
-import { openCommunity } from '../community';
+import { anyCommunity } from '../community';
 import { SharedGuidance } from './guidance-sync';
 import { EditorLink, LinkTimeout } from './link';
 import { route } from './route';
@@ -413,7 +413,7 @@ export class CliHost implements DesignHost {
 	saveBrick: NonNullable<DesignHost['saveBrick']> = (id, json) => saveUserBrick(id, json);
 	brickProofs: NonNullable<DesignHost['brickProofs']> = id => readProofs(id);
 	saveProof: NonNullable<DesignHost['saveProof']> = (id, proof) => saveProof(id, proof);
-	community: NonNullable<DesignHost['community']> = async () => openCommunity();
+	community: NonNullable<DesignHost['community']> = anyCommunity;
 	showSimulation: NonNullable<DesignHost['showSimulation']> = async (html, title) => saveSimulation(html, title, this.folder ?? process.cwd());
 	sharePage: NonNullable<DesignHost['sharePage']> = async (html, title) => shareSimulation(html, title, this.folder ?? process.cwd());
 

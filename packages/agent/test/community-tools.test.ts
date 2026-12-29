@@ -39,8 +39,8 @@ function setup(index: CommunityEntry[] | undefined, said: string[][] = [], yes =
 }
 
 describe('积木社区工具', () => {
-	it('没填网址就说清楚，不影响别的', async () => {
-		await expect(setup(undefined).run('find_community_bricks', { text: '温度' })).rejects.toThrow('No brick community');
+	it('社区还没开张就说清楚，不影响别的', async () => {
+		await expect(setup(undefined).run('find_community_bricks', { text: '温度' })).rejects.toThrow('community is not open yet');
 	});
 
 	it('做出来过的排前面，撤下的排最后并写明', async () => {

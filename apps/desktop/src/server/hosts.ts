@@ -2,7 +2,7 @@ import type { DesignHost } from '@jlc-magpie/agent';
 import type { UserConfig } from '@jlc-magpie/cli/src/user-config';
 import process from 'node:process';
 import { readProofs, readUserBricks, saveProof, saveUserBrick } from '@jlc-magpie/bricks/node';
-import { openCommunity } from '@jlc-magpie/cli/src/community';
+import { anyCommunity } from '@jlc-magpie/cli/src/community';
 import { datasheetOptions } from '@jlc-magpie/cli/src/datasheet';
 import { autoLceda } from '@jlc-magpie/cli/src/detect';
 import { CliHost, readImageFile } from '@jlc-magpie/cli/src/eda/cli-host';
@@ -88,7 +88,7 @@ export function offlineHost(): DesignHost {
 		saveBrick: (id: string, json: string) => saveUserBrick(id, json),
 		brickProofs: (id: string) => readProofs(id),
 		saveProof,
-		community: async () => openCommunity(),
+		community: anyCommunity,
 		supports: (method: string) => ['community', 'userBricks', 'saveBrick', 'brickProofs', 'saveProof', 'simRuntime', 'compileArduino', 'playTest', 'readImage', 'showSimulation', 'sharePage', 'confirm', 'ask'].includes(method),
 	} as unknown as DesignHost;
 }

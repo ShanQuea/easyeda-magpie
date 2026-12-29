@@ -20,7 +20,7 @@ async function open(ctx: ToolContext): Promise<Community> {
 	const { host } = ctx.workspace;
 	const found = host.supports?.('community') !== false && host.community ? await host.community() : undefined;
 	if (!found)
-		throw new Error('No brick community is set up on this computer (its address goes in the settings). Built-in bricks and new_brick work without it.');
+		throw new Error('The brick community is not open yet. Built-in bricks and new_brick work without it.');
 	return found;
 }
 
@@ -108,7 +108,7 @@ export const communityTools: Tool[] = [
 		name: 'share_brick',
 		group: 'community',
 		write: true,
-		description: 'Send one of the user\'s own bricks to the community. Only when the user asks for it or agrees: it becomes public under CC BY-SA 4.0. It is checked here first and refused while something is wrong. No name or e-mail is sent.',
+		description: 'Send one of the user\'s own bricks to a community server the user set up. For the default community on GitHub the user publishes from the brick library page of the app (select the brick, 发布到社区). Only when the user asks for it or agrees: it becomes public under CC BY-SA 4.0. It is checked here first and refused while something is wrong. No name or e-mail is sent.',
 		input: { type: 'object', properties: { id: text('Id of the user\'s brick') }, required: ['id'] },
 		async run(ctx, input) {
 			const zh = lang(ctx) === 'zh';

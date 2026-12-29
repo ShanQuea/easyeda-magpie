@@ -8,7 +8,9 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./node": "./src/node.ts",
-		"./community": "./src/community.ts"
+		"./community": "./src/community.ts",
+		"./github": "./src/github.ts",
+		"./shelf": "./src/shelf.ts"
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p ."

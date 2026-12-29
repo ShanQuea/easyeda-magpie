@@ -84,6 +84,13 @@ export function checkRequest(headers: { key?: string; at?: string; sig?: string 
 const MAX_INDEX = 8 << 20;
 const MAX_BRICK = 512 << 10;
 
+/** 网站回了错误码 */
+export class CommunityError extends Error {
+	constructor(readonly status: number, message: string) {
+		super(message);
+	}
+}
+
 export class Community {
 	private readonly base: string;
 
@@ -97,7 +104,7 @@ export class Community {
 	private async read(path: string, max: number): Promise<unknown> {
 		const reply = await this.get(this.base + path, { signal: AbortSignal.timeout(20_000), redirect: 'error' });
 		if (!reply.ok)
-			throw new Error(`积木社区没有回应（${reply.status}） / The community answered ${reply.status}`);
+			throw new CommunityError(reply.status, `积木社区没有回应（${reply.status}） / The community answered ${reply.status}`);
 		const text = await reply.text();
 		if (text.length > max)
 			throw new Error('The answer is too large');

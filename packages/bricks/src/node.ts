@@ -1,5 +1,5 @@
 import type { Proof } from './vet';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -35,6 +35,15 @@ export async function saveUserBrick(id: string, json: string, folder = bricksFol
 	const path = join(folder, `${id}.json`);
 	await writeFile(path, json);
 	return { path };
+}
+
+export async function removeUserBrick(id: string, folder = bricksFolder(), now = Date.now()): Promise<void> {
+	for (const { name, brick } of await readUserBricks(folder)) {
+		if ((brick as { id?: unknown } | undefined)?.id !== safeId(id))
+			continue;
+		await mkdir(join(folder, 'removed'), { recursive: true });
+		await rename(join(folder, name), join(folder, 'removed', `${now}-${id}.json`));
+	}
 }
 
 const proofsFile = (id: string, folder: string) => join(folder, 'proofs', `${safeId(id)}.json`);
