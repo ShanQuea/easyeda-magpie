@@ -11,7 +11,7 @@ import { blockersOf, wiresAround } from '../src/board-trial';
 import { insideFootprints, openPads, rehearseSizes } from '../src/brick-build';
 import { libraryOf } from '../src/brick-library';
 import { numbersMissing, wiringGaps } from '../src/brick-vet';
-import { normalizeQuote } from '../src/documents';
+import { normalizeQuote, pageCells, quoteInCells } from '../src/documents';
 import { FakeHost } from './fake-host';
 
 const pins: Record<string, Array<{ number: string; name: string }>> = {
@@ -92,6 +92,19 @@ describe('照手册拼新积木', () => {
 		expect(await readUserBricks(folder)).toEqual([]);
 	});
 
+	it('从图上存的积木没有手册原文：查的时候补上，编的不收', async () => {
+		const { sources: _none, ...bare } = clock();
+		await saveUserBrick('sensor.pcf8563', JSON.stringify({ ...bare, version: '0.1.0', status: 'draft' }), folder);
+		const check = (more = {}) => tools.find(t => t.name === 'check_brick')!.run(ctx, { id: 'sensor.pcf8563', ...more }) as Promise<any>;
+		const kept = async () => ((await readUserBricks(folder))[0]!.brick as Brick).sources;
+		expect((await check()).problems.join()).toContain('VDD: no source');
+		expect((await check({ sources: [{ ...sources[0]!, quote: 'VDD = 1.0 V to 9 V' }, ...sources.slice(1)] })).problems.join()).toContain('not in the manual');
+		expect(await kept()).toBeUndefined();
+		expect(await check({ sources })).toMatchObject({ toNextLevel: ['自动画一块测试板并通过检查'] });
+		expect(await kept()).toHaveLength(3);
+		expect((await check()).problems).toBeUndefined();
+	});
+
 	it('漏了去耦电容、晶振电容要说；手册说芯片里自带的放行', async () => {
 		const parts = clock().parts;
 		expect((await make({ parts: parts.slice(0, 2) as never })).problems.join()).toContain('no capacitor to ground');
@@ -104,6 +117,17 @@ describe('照手册拼新积木', () => {
 		expect(normalizeQuote(extra)).toContain(normalizeQuote('two-wire'));
 		const { address: _address, ...bare } = ports().I2C;
 		expect((await make({ ports: { ...ports(), I2C: bare } })).problems.join()).toContain('7-bit I2C address');
+	});
+
+	it('表格里折成几行的一格照整句抄也认；拿零碎拼的、隔太远的不认', () => {
+		const cells = pageCells('Bypass to GND with 2.2-μF, 6.3-V\nVINT | 12 | 14 | — | Internal supply bypass\ncapacitor.\nConnect to motor supply. A 10-μF\nVM | 10 | 12 | — | Device power supply | (minimum) ceramic bypass capacitor to\nGND is recommended.');
+		const has = (quote: string) => quoteInCells(cells, normalizeQuote(quote));
+		expect(has('Connect to motor supply. A 10-µF (minimum) ceramic bypass capacitor to GND is recommended.')).toBe(true);
+		expect(has('Bypass to GND with 2.2-μF, 6.3-V capacitor.')).toBe(true);
+		expect(has('Connect to motor supply. A 47-μF (minimum) ceramic bypass capacitor')).toBe(false);
+		expect(has('Bypass to GND with 2.2-μF, 6.3-V ceramic capacitor.')).toBe(false);
+		expect(has('Internal supply bypass 10 12')).toBe(false);
+		expect(has('Bypass to GND with 2.2-μF, 6.3-V GND is recommended.')).toBe(false);
 	});
 
 	it('脚写错了告诉它符号上真正的脚名', async () => {

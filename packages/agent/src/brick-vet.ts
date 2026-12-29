@@ -3,7 +3,7 @@ import type { Tool, ToolContext } from './tools';
 import { brickHash, builtinLibrary, standingOf, validateBrick } from '@jlc-magpie/bricks';
 import { libraryOf, reloadLibrary } from './brick-library';
 import { checkParts, lang, pickPin, pinTables } from './brick-tools';
-import { normalizeQuote } from './documents';
+import { normalizeQuote, pageCells, quoteInCells } from './documents';
 import { requireMethod } from './tools';
 
 function numbersIn(text: string): Set<number> {
@@ -107,7 +107,7 @@ export async function checkSources(ctx: ToolContext, brick: Brick): Promise<{ pr
 	const problems: string[] = [];
 	const found: string[] = [];
 	const good = new Map<string, string[]>();
-	const texts = new Map<string, Array<{ page: number; text: string }> | string>();
+	const texts = new Map<string, Array<{ page: number; text: string; cells: string[] }> | string>();
 	const textOf = async (lcsc: string) => {
 		if (!texts.has(lcsc)) {
 			const part = (await host.searchParts({ lcsc, limit: 1 }).catch(() => []))[0];
@@ -116,7 +116,7 @@ export async function checkSources(ctx: ToolContext, brick: Brick): Promise<{ pr
 			}
 			else {
 				const doc = await host.extractDatasheet(part.datasheet, false, { indexOnly: true, fullText: true }).catch((error: unknown) => String(error instanceof Error ? error.message : error));
-				texts.set(lcsc, typeof doc === 'string' ? doc : (doc.fullText ?? []).map(p => ({ page: p.page, text: normalizeQuote(p.text) })));
+				texts.set(lcsc, typeof doc === 'string' ? doc : (doc.fullText ?? []).map(p => ({ page: p.page, text: normalizeQuote(p.text), cells: pageCells(p.text) })));
 			}
 		}
 		return texts.get(lcsc)!;
@@ -133,7 +133,7 @@ export async function checkSources(ctx: ToolContext, brick: Brick): Promise<{ pr
 			continue;
 		}
 		const quote = normalizeQuote(s.quote);
-		const where = pages.filter(p => p.text.includes(quote)).map(p => p.page);
+		const where = pages.filter(p => p.text.includes(quote) || quoteInCells(p.cells, quote)).map(p => p.page);
 		if (!where.length) {
 			problems.push(`${s.port}: "${s.quote.slice(0, 60)}" is not in the manual of ${s.part}; copy the words exactly as get_component_guidance returned them`);
 			continue;
@@ -210,7 +210,7 @@ export const vetTools: Tool[] = [
 		name: 'new_brick',
 		group: 'bricks',
 		write: true,
-		description: 'Make a brick for a part no brick covers, straight from its manual, without drawing anything first. Do this instead of giving up or drawing the part by hand: search_parts for an in-stock part, get_component_guidance for its supply range, pin table, application circuit and I2C address, then call this with the parts, wiring and ports. You decide the circuit; the tool checks what can be checked: every pin against the library symbol, stock, floating nets, a decoupling capacitor on every chip supply, load capacitors on every crystal, and that each quoted line really stands in the manual and shows the numbers you gave. It answers with the symbol\'s real pin names when something does not match, so fix and call again. The brick is kept in the user\'s library as a draft and works in plan_bricks and make_board at once. Port shapes: {"kind":"power-in","net":"VDD","voltage":[1.8,5.5],"current":0.001}; {"kind":"power-out","net":"OUT","voltage":3.3,"current":0.5,"from":"VIN"} (a switching converter adds "efficiency":0.88 from its manual, so its input current is worked out from power; the port current of VIN is then only what the chip itself uses); {"kind":"ground","net":"GND"}; {"kind":"signal","protocol":"gpio|pwm|adc|ws2812|i2c|uart|spi|usb","direction":"in|out|od|bidir","nets":{"IO":"INT"},"supply":"VDD","vih":{"ratio":0.7},"maxInput":{"above":0.3},"address":[81],"optional":true}; i2c nets are {"SDA":"SDA","SCL":"SCL"}. Current is in amps. Do not put I2C pull-ups inside: the board adds one pair.',
+		description: 'Make a brick for a part no brick covers, straight from its manual, without drawing anything first. Do this instead of giving up or drawing the part by hand: search_parts for an in-stock part, get_component_guidance for its supply range, pin table, application circuit and I2C address, then call this with the parts, wiring and ports. You decide the circuit; the tool checks what can be checked: every pin against the library symbol, stock, floating nets, a decoupling capacitor on every chip supply, load capacitors on every crystal, and that each quoted line really stands in the manual and shows the numbers you gave. It answers with the symbol\'s real pin names when something does not match, so fix and call again. The brick is kept in the user\'s library as a draft and works in plan_bricks and make_board at once. Port shapes: {"kind":"power-in","net":"VDD","voltage":[1.8,5.5],"current":0.001}; {"kind":"power-out","net":"OUT","voltage":3.3,"current":0.5,"from":"VIN"} (a switching converter adds "efficiency":0.88 from its manual, so its input current is worked out from power; the port current of VIN is then only what the chip itself uses); a driver output that switches its own supply (motor driver, load switch) is {"kind":"power-out","net":"OUT1","voltage":5,"current":1,"from":"VM"}, with a quoted line that shows that supply voltage; {"kind":"ground","net":"GND"}; {"kind":"signal","protocol":"gpio|pwm|adc|ws2812|i2c|uart|spi|usb","direction":"in|out|od|bidir","nets":{"IO":"INT"},"supply":"VDD","vih":{"ratio":0.7},"maxInput":{"above":0.3},"address":[81],"optional":true}; i2c nets are {"SDA":"SDA","SCL":"SCL"}. Current is in amps. Do not put I2C pull-ups inside: the board adds one pair.',
 		input: {
 			type: 'object',
 			properties: {
@@ -282,8 +282,8 @@ export const vetTools: Tool[] = [
 	{
 		name: 'check_brick',
 		group: 'bricks',
-		description: 'How far a brick can be trusted: re-checks structure, part numbers, pins and manual quotes, and tells its level (draft, community: passed every automatic check, board-verified: built by at least two people, official) with what is still missing for the next one. The level comes from evidence tied to the exact circuit: any change starts again.',
-		input: { type: 'object', properties: { id: text('Brick id') }, required: ['id'] },
+		description: 'How far a brick can be trusted: re-checks structure, part numbers, pins and manual quotes, and tells its level (draft, community: passed every automatic check, board-verified: built by at least two people, official) with what is still missing for the next one. The level comes from evidence tied to the exact circuit: any change starts again. A brick saved from a drawn sheet has no manual quotes yet: read the manual with get_component_guidance and pass them as sources; the ones that check out are kept in the brick.',
+		input: { type: 'object', properties: { id: text('Brick id'), sources: { type: 'array', items: { type: 'object' }, description: 'Missing manual quotes for one of the user\'s own bricks, as in new_brick: [{part, port, page, quote}], copied word for word' } }, required: ['id'] },
 		async run(ctx, input) {
 			const id = String(input.id ?? '').trim();
 			const brick = (await reloadLibrary(ctx)).get(id);
@@ -291,7 +291,14 @@ export const vetTools: Tool[] = [
 				throw new Error(`No brick ${id}`);
 			if (builtinLibrary().get(id))
 				return { id, level: brick.status, builtin: true, note: brick.status === 'community' ? 'Parts and pins were checked against the library; no one has reported a real board yet.' : undefined };
+			const extra = Array.isArray(input.sources) ? input.sources as BrickSource[] : [];
+			if (extra.length)
+				brick.sources = [...(brick.sources ?? []).filter(s => !extra.some(e => e.port === s.port && e.part === s.part)), ...extra];
 			const vet = await vetBrick(ctx, brick);
+			if (extra.length && vet.ok) {
+				requireMethod(ctx, 'saveBrick');
+				await ctx.workspace.host.saveBrick!(brick.id, `${JSON.stringify({ ...brick, status: 'draft' }, null, '\t')}\n`);
+			}
 			const now = await standing(ctx, brick);
 			await reloadLibrary(ctx);
 			return { id, level: now.level, ...now.withdrawn && { withdrawn: true }, builds: now.builds, failures: now.failures, toNextLevel: now.next, ...vet.problems.length && { problems: vet.problems }, sources: vet.sources };

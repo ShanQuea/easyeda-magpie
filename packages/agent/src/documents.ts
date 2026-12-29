@@ -521,3 +521,27 @@ export function validateGuidanceSummary(raw: string, request: GuidanceSubagentRe
 export function normalizeQuote(text: string): string {
 	return text.normalize('NFKC').replace(/[\s|\u00AD]+/g, '').toLowerCase().replace(/[‘’‛′`´]/g, '\'').replace(/[“”„″]/g, '"').replace(/[‐‑‒–—−]/g, '-').replace(/(?<=[a-z])-(?=[a-z])/g, '').replace(/µ/g, 'μ');
 }
+
+export const pageCells = (text: string): string[] => text.split(/[\n|]/).map(normalizeQuote).filter(Boolean);
+
+export function quoteInCells(cells: string[], quote: string): boolean {
+	const NEAR = 9;
+	const follow = (from: number, rest: string, pieces: number): boolean => {
+		if (pieces >= 6)
+			return false;
+		for (const [i, cell] of cells.slice(from, from + NEAR).entries()) {
+			if (rest.length >= 4 && cell.startsWith(rest))
+				return true;
+			if (cell.length >= 6 && rest.startsWith(cell) && follow(from + i + 1, rest.slice(cell.length), pieces + 1))
+				return true;
+		}
+		return false;
+	};
+	return cells.some((cell, i) => {
+		for (let n = Math.min(cell.length, quote.length - 1); n >= 8; n--) {
+			if (cell.endsWith(quote.slice(0, n)) && follow(i + 1, quote.slice(n), 1))
+				return true;
+		}
+		return false;
+	});
+}

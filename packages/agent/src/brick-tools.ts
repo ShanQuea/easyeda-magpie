@@ -587,7 +587,7 @@ export const brickTools: Tool[] = [
 				id: brick.id,
 				...path && { path },
 				ports: portSummary(brick, l),
-				next: `Run verify_bricks with ids ["${brick.id}"], then it can be used in plan_bricks.`,
+				next: `Run check_brick with id "${brick.id}": it lists what is still missing, such as the manual lines to quote; pass those as sources. Then it can be used in plan_bricks.`,
 				share: 'To share it, send the file: anyone who puts it in the same folder of their computer gets the brick. It stays marked as an unverified draft there.',
 			};
 		},
