@@ -199,6 +199,17 @@ export interface BrickShelf {
 	mine: Array<{ brick: Brick; standing: BrickStanding }>;
 }
 
+/** 网络代理 */
+export interface ProxyView {
+	mode: 'system' | 'manual' | 'off';
+	/** 手动填的地址，密码藏掉了 */
+	url: string;
+	/** 系统里现在开着的 */
+	system?: string;
+	/** 本机开着的常见代理端口 */
+	open: Array<{ url: string; client: string }>;
+}
+
 /** 社区。bricks 没有就是还没开张 */
 export interface CommunityShelf {
 	bricks?: CommunityEntry[];

@@ -24,6 +24,7 @@ import { STEPS } from '../shared/types';
 import { brickFailed, brickShelf, communityShelf, editBrick, importBrick, installBrick, publishBrick, removeBrick, setCommunity } from './bricks';
 import { channelViews, draftChannel, dropChannel, putChannel } from './channels';
 import { edaOpener, lcedaPath } from './hosts';
+import { proxyView, saveProxy } from './proxy';
 import { tightSheet } from './sheet-svg';
 import { Studio } from './studio';
 
@@ -226,6 +227,9 @@ export async function startDesktopServer(options: DesktopServerOptions): Promise
 			if (page)
 				openOutside(page);
 		},
+		proxy: () => proxyView(),
+		// 存完马上试一下，通不通当场知道
+		proxySave: b => askConfig('/api/proxy/test', { proxy: checked(() => saveProxy(b.mode, b.url)) }),
 		community: b => told(setCommunity(typeof b.url === 'string' ? b.url.slice(0, 300) : '')),
 		open: b => studio.openWork(text(b.id, '作品', 60)),
 		openProject: b => later(studio.openProject(text(b.path, '路径', 1000))),
