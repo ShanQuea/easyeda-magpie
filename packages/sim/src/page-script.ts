@@ -828,13 +828,17 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 			gl.bindVertexArray(null);
 			// 标签跟着转
 			const rect = canvas.getBoundingClientRect();
+			const project = (x: number, y: number, z: number): [number, number, number] => {
+				const cw = mvp[3]! * x + mvp[7]! * y + mvp[11]! * z + mvp[15]!;
+				return [((mvp[0]! * x + mvp[4]! * y + mvp[8]! * z + mvp[12]!) / cw + 1) / 2 * rect.width, (1 - (mvp[1]! * x + mvp[5]! * y + mvp[9]! * z + mvp[13]!) / cw) / 2 * rect.height, cw];
+			};
+			const glass = [...screens.values()].map(s => ({ z: s.quad[2]!, ring: [0, 3, 6, 9].map(i => project(s.quad[i]!, s.quad[i + 1]!, s.quad[i + 2]!).slice(0, 2) as [number, number]) }));
 			for (const label of labels) {
 				const [x, y, z] = label.at();
-				const cx = mvp[0]! * x + mvp[4]! * y + mvp[8]! * z + mvp[12]!;
-				const cy = mvp[1]! * x + mvp[5]! * y + mvp[9]! * z + mvp[13]!;
-				const cw = mvp[3]! * x + mvp[7]! * y + mvp[11]! * z + mvp[15]!;
-				label.node.style.display = cw > 0 ? '' : 'none';
-				label.node.style.transform = `translate(${((cx / cw + 1) / 2 * rect.width).toFixed(1)}px, ${((1 - cy / cw) / 2 * rect.height).toFixed(1)}px) translate(-50%, -100%)`;
+				const [px, py, cw] = project(x, y, z);
+				const covers = glass.some(g => z < g.z && [0, 14, 28].some(up => inPolygon(px, py - up, g.ring)));
+				label.node.style.display = cw > 0 && !covers ? '' : 'none';
+				label.node.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px) translate(-50%, -100%)`;
 			}
 		};
 		/** 鼠标下面是哪一组（-1 是空白） */
