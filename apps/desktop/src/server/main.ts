@@ -3,9 +3,15 @@ import { existsSync } from 'node:fs';
 import process from 'node:process';
 import { isRouteWorker } from '@jlc-magpie/cli/src/eda/route';
 import { loadAssets } from './assets';
+import { selfCheck } from './self-check';
 import { startDesktopServer } from './server';
 
 async function main(): Promise<void> {
+	if (process.argv.includes('--check')) {
+		await selfCheck();
+		console.log('ok');
+		process.exit(0);
+	}
 	// 不弹系统浏览器，试玩页都在窗口里
 	process.env.MAGPIE_NO_BROWSER = '1';
 	const app = await startDesktopServer({ assets: await loadAssets() });

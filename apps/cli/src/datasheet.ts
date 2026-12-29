@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 import { GUIDANCE_CACHE_DAYS } from '@jlc-magpie/agent';
 import { cachedDatasheet, compactDatasheetCache, fetchPdfWith, MAX_PDF_BYTES, pagesFromText, parseDatasheet, PDF_CACHE_MAX_BYTES, PDF_CACHE_MAX_DOCUMENTS, PDF_LOAD_OPTIONS, safeHttpsUrl, sha256Hex, streamPdfChunks } from '../../extension/src/eda/datasheet-core';
 import { GuidanceStore } from './guidance-store';
@@ -249,7 +250,13 @@ type PdfJs = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 let pdfjsLoading: Promise<PdfJs> | undefined;
 
 function loadPdfjs(): Promise<PdfJs> {
-	pdfjsLoading ??= import('pdfjs-dist/legacy/build/pdf.mjs');
+	pdfjsLoading ??= import('pdfjs-dist/legacy/build/pdf.mjs').then((pdfjs) => {
+		try {
+			pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(createRequire(import.meta.url).resolve('pdfjs-dist/legacy/build/pdf.worker.mjs')).href;
+		}
+		catch {}
+		return pdfjs;
+	});
 	return pdfjsLoading;
 }
 

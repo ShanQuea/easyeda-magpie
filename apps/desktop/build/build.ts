@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -69,6 +70,9 @@ async function main(): Promise<void> {
 		logLevel: 'warning',
 	});
 	writeFileSync(join(dist, 'THIRD_PARTY_NOTICES.md'), `${await thirdPartyNotices([metafile], process.cwd())}\n## Noto Sans SC\n\n${readFileSync(FONT_LICENSE, 'utf8').trim()}\n`);
+	const tried = spawnSync(process.execPath, [join(dist, 'server.mjs'), '--check'], { encoding: 'utf8', timeout: 60_000 });
+	if (tried.status !== 0)
+		throw new Error(`打好的包自己试一遍没过：${tried.stderr || tried.stdout}`);
 	const heavy = Object.entries(Object.values(metafile.outputs)[0]!.inputs).sort((a, b) => b[1].bytesInOutput - a[1].bytesInOutput).slice(0, 5);
 	console.log('dist/server.mjs', heavy.map(([f, i]) => `${f} ${Math.round(i.bytesInOutput / 1024)}K`).join(', '));
 }
