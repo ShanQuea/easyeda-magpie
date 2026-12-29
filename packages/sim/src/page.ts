@@ -100,7 +100,8 @@ ul.pins { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 1
 .embed svg.board { max-height: 100vh; padding: 16px 16px 72px; }
 .embed aside { position: fixed; left: 0; right: 0; bottom: 14px; flex-direction: row; justify-content: center; align-items: center; flex-wrap: wrap; overflow: visible; pointer-events: none; }
 .embed .play { pointer-events: auto; background: none; border: 0; padding: 0; }
-.embed .keys { margin: 0; }
+.embed .keys { margin: 0; justify-content: center; }
+.embed .key { flex: none; min-height: 40px; font-size: 14px; }
 .embed .hint3d { bottom: auto; top: 10px; opacity: 0; transition: opacity .2s; }
 .embed .stage:hover .hint3d { opacity: 1; }
 @keyframes shake { 0% { transform: translate(1px, 0); } 50% { transform: translate(-1px, 1px); } 100% { transform: translate(0, -1px); } }
