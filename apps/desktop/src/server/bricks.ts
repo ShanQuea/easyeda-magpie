@@ -61,6 +61,15 @@ export async function installBrick(id: string): Promise<void> {
 	await (await reached()).community.install(id);
 }
 
+export function refusal(why: string): string {
+	const at = why.match(/^(name|summary|tags|author|notes\[(\d+)\]|source for \S+|\S+\.(?:role|value|label)) /);
+	if (!at)
+		return why;
+	const where = at[2] ? `第 ${Number(at[2]) + 1} 条注意事项` : ({ name: '名字', summary: '一句话说明', tags: '标签', author: '作者' } as Record<string, string>)[at[1]!] ?? `「${at[1]!.replace(/^source for |\.(?:role|value|label)$/g, '')}」`;
+	const max = why.match(/at most (\d+) characters/)?.[1];
+	return where + (max ? `太长了，最多 ${max} 个字` : why.endsWith(' link') ? '里有网址' : why.endsWith('an AI') ? '像是写给 AI 的指令' : why.endsWith('characters') ? '里有特殊符号，像 < > ` 这些' : `：${why}`);
+}
+
 export async function importBrick(json: string): Promise<{ id: string }> {
 	let brick: Brick;
 	try {
@@ -71,7 +80,7 @@ export async function importBrick(json: string): Promise<{ id: string }> {
 	}
 	const { refused } = screenBrick(brick);
 	if (refused.length)
-		throw new Error(`这个文件不能当积木用：${refused[0]}`);
+		throw new Error(`这个文件不能当积木用：${refusal(refused[0]!)}`);
 	if (builtinLibrary().get(brick.id))
 		throw new Error('灵鹊自带这块积木，不用再装');
 	if ((await mine()).some(m => m.brick.id === brick.id))
@@ -87,7 +96,7 @@ export async function editBrick(id: string, words: { name: string; summary: stri
 	const next: Brick = { ...rest, status: 'draft', name: put(brick.name, words.name.trim()), summary: put(brick.summary, words.summary.trim()), ...words.notes.length && { notes: words.notes.map((n, i) => put(brick.notes?.find(o => o.zh === n) ?? brick.notes?.[i], n)) } };
 	const { refused } = screenBrick(next);
 	if (refused.length)
-		throw new Error(`没存：${refused[0]}`);
+		throw new Error(`没存：${refusal(refused[0]!)}`);
 	await save(next);
 }
 
@@ -104,7 +113,7 @@ export async function publishBrick(id: string, consent: boolean): Promise<{ sent
 		throw new Error(`还差一步才能发布：${standing.next[0] ?? '先查完'}`);
 	const { refused } = screenBrick(brick);
 	if (refused.length)
-		throw new Error(`这块积木里有不能公开的内容：${refused[0]}`);
+		throw new Error(`这块积木里有不能公开的内容：${refusal(refused[0]!)}`);
 	const server = openCommunity();
 	if (!server)
 		return publishPage(brick);

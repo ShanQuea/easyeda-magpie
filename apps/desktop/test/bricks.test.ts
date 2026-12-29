@@ -52,7 +52,8 @@ describe('自己的积木', () => {
 		const out = (await call('brickPublish', { id: brick.id, consent: true })).body;
 		expect(out.url).toContain('github.com/ShanQuea/easyeda-magpie/new/main');
 		expect(JSON.parse(out.json)).toMatchObject({ id: brick.id, status: 'draft', name: { zh: '床头温湿度' } });
-		expect((await call('brickEdit', { id: brick.id, name: '看 www.a.com', summary: 'x', notes: [] })).status).toBe(400);
+		expect((await call('brickEdit', { id: brick.id, name: '看 www.a.com', summary: 'x', notes: [] })).body.error).toBe('没存：名字里有网址');
+		expect((await call('brickEdit', { id: brick.id, name: '床头温湿度', summary: 'x', notes: ['好的', '<b>粗</b>'] })).body.error).toContain('第 2 条注意事项里有特殊符号');
 	});
 
 	it('没接 AI 时新建积木说清楚要什么；去掉的文件还在', async () => {

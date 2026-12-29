@@ -1087,7 +1087,7 @@ export class Studio {
 				return out;
 			} };
 		});
-		for (const name of ['search_parts', 'get_component_guidance', 'new_brick']) {
+		for (const name of ['search_parts', 'get_component_guidance', 'new_brick', 'check_brick', 'verify_bricks']) {
 			const tool = tools.find(t => t.name === name)!;
 			brickTools.push({ ...tool, group: 'core', run: async (ctx, input) => {
 				const ready = await startProject(ctx, this.need().name);
