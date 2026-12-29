@@ -65,4 +65,56 @@ while True:
 		const r = await playTest(job(plan.firmware!.micropython!, { buttons: [{ pin: pin('button'), name: '按键' }], knobs: [{ pin: pin('knob'), name: '感光' }] }));
 		expect(r).toMatchObject({ ok: true, problems: [] });
 	}, 60_000);
+
+	const clock = (body: { boot?: string; stop?: string; fire?: string; set?: string } = {}) => job(`import machine, ssd1306, time
+i2c = machine.I2C(0, sda=machine.Pin(0), scl=machine.Pin(1))
+oled = ssd1306.SSD1306_I2C(128, 64, i2c)
+key = machine.Pin(5, machine.Pin.IN, machine.Pin.PULL_UP)
+buz = machine.PWM(machine.Pin(7), freq=880, duty_u16=0)
+bcd = lambda n: (n // 10 << 4) | n % 10
+num = lambda b: (b >> 4) * 10 + (b & 15)
+${body.boot ?? 'if i2c.readfrom_mem(0x68, 0x0f, 1)[0] & 0x80:\n    i2c.writeto_mem(0x68, 0, bytes([0, 0, bcd(12), 4, bcd(4), 3, bcd(26)]))\n    i2c.writeto_mem(0x68, 0x0f, b\'\\x00\')'}
+ringing = False
+done = None
+was = 1
+held = 0
+while True:
+    s, m, h, _, d = (num(b) for b in i2c.readfrom_mem(0x68, 0, 5))
+    if h == 7 and m == 30 ${body.fire ?? 'and done != d'}:
+        ringing = True
+    now = key.value()
+    if was and not now and ringing:
+        ringing = False
+        ${body.stop ?? 'done = d'}
+    held = 0 if now else held + 1
+    if held == 100:
+        ${body.set ?? 'i2c.writeto_mem(0x68, 1, bytes([bcd(m), bcd((h + 1) % 24)]))'}
+    was = now
+    buz.duty_u16(20000 if ringing else 0)
+    oled.fill(0)
+    oled.text('%02d:%02d:%02d' % (h, m, s), 0, 0)
+    oled.text('ALARM 07:30', 0, 20)
+    oled.show()
+    time.sleep_ms(20)
+`, { knobs: [], lights: false, buzzers: [7], i2c: [{ address: 0x3C, model: 'ssd1306' }, { address: 0x68, model: 'ds3231' }] });
+
+	it('带时钟芯片的：断电、校时、闹钟都试过才放行', async () => {
+		const r = await playTest(clock());
+		expect(r!.problems).toEqual([]);
+		expect(r!.seen).toEqual(expect.arrayContaining(['断电再上电：时钟芯片的时间没被改动', '按键能校准时间', '07:30 的闹钟到点会响', '按 按键 能停；按 按键 停掉的，第二天照样响']));
+	}, 60_000);
+
+	// 都是 AI 真写出来过的
+	it('一上电就改时间、不能校时、停了又响、第二天不响，都挑得出来', async () => {
+		const [reset, fixed, again, once] = await Promise.all([
+			clock({ boot: 'i2c.writeto_mem(0x68, 0, bytes([0, bcd(30), bcd(7)]))' }),
+			clock({ set: 'pass' }),
+			clock({ stop: 'pass' }),
+			clock({ stop: 'done = 1', fire: 'and done is None' }),
+		].map(j => playTest(j)));
+		expect(reset!.problems).toEqual([expect.stringMatching(/从 21:34 改成了 07:30/)]);
+		expect(fixed!.problems).toEqual([expect.stringMatching(/改不了时间/)]);
+		expect(again!.problems).toEqual([expect.stringMatching(/按哪个键都停不下来/)]);
+		expect(once!.problems).toEqual([expect.stringMatching(/第二天同一时间不响了/)]);
+	}, 60_000);
 });

@@ -6,6 +6,8 @@ export interface PlayJob {
 	/** 旋钮、感光这类模拟输入 */
 	knobs: Array<{ pin: number; name: string }>;
 	i2c: Array<{ address: number; model: string }>;
+	/** 蜂鸣器接的引脚：试闹钟时听它响没响 */
+	buzzers?: number[];
 	lights: boolean;
 	zh: boolean;
 }
@@ -24,6 +26,8 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 	const problems: string[] = [];
 	const seen: string[] = [];
 	const T = 3000;
+	const began = Date.now();
+	let clockStart: HardwareConfig['clockStart'] = { at: Date.UTC(2026, 2, 4, 10, 8) };
 	let brightest = 0;
 	let failure: string | undefined;
 
@@ -34,7 +38,24 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		const lit: Record<string, boolean> = {};
 		let on = false;
 		let switches = 0;
-		const result = await run({ clock: 'virtual', until, buttons: job.buttons.map(b => b.pin), i2c: job.i2c, onEvent: (e: SimEvent) => {
+		const words = new Set<string>();
+		const clocks: Array<{ at: number; was: number }> = [];
+		/** 蜂鸣器从几毫秒响到几毫秒 */
+		const sounds: Array<[number, number]> = [];
+		let clock = () => 0;
+		const result = await run({ clock: 'virtual', clockStart, until, buttons: job.buttons.map(b => b.pin), i2c: job.i2c, onEvent: (e: SimEvent) => {
+			if (e.type === 'clock')
+				clocks.push(e);
+			if (e.type === 'oled')
+				e.words?.forEach(w => words.add(w));
+			if ('pin' in e && job.buzzers?.includes(e.pin) && (e.type === 'pwm' || e.type === 'pin')) {
+				const loud = e.type === 'pwm' ? e.duty > 0 : e.value > 0;
+				const last = sounds.at(-1);
+				if (last?.[1] === Infinity)
+					last[1] = clock();
+				if (loud)
+					sounds.push([clock(), Infinity]);
+			}
 			const key = 'pin' in e ? `p${e.pin}` : e.type;
 			let look: string;
 			let strength: number | undefined;
@@ -68,13 +89,16 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 				}
 			}
 		} }, (hw) => {
+			clock = hw.now;
 			for (const k of job.knobs)
 				hw.setAdc(k.pin, level);
 			script?.(hw);
 		}, line => prints.push(line));
 		if (!result.ok)
 			failure ??= result.error ?? 'Error';
-		return { looks, prints, switches, on };
+		/** a 到 b 毫秒之间一共响了多久 */
+		const heard = (a: number, b: number) => sounds.reduce((sum, [from, to]) => sum + Math.max(0, Math.min(to, b) - Math.max(from, a)), 0);
+		return { looks, prints, switches, on, words: [...words], clocks, heard };
 	}
 	const same = (a: string[], b: string[]) => {
 		const n = Math.min(a.length, b.length);
@@ -124,9 +148,6 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		else
 			idleButtons.push(b.name);
 	}
-	for (const name of idleButtons)
-		(works ? seen : problems).push(zh ? `按 ${name} 没有任何反应` : `Pressing ${name} does nothing`);
-
 	for (const k of steady ? job.knobs : []) {
 		const others = (hw: Hardware) => job.knobs.forEach(o => o.pin !== k.pin && hw.setAdc(o.pin, 32768));
 		const low = await once(1000, others);
@@ -144,6 +165,107 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		}, 6000);
 		if (swept.switches > 4)
 			problems.push(zh ? `${k.name} 在临界处时灯会来回闪（扫一遍开关了 ${swept.switches} 次）。开和关用两个不同的门槛` : `The lights flicker while ${k.name} is near the threshold (${swept.switches} switches in one sweep). Use separate on and off thresholds`);
+	}
+
+	const chip = job.i2c.find(d => /^(?:ds3231|ds1307|pcf8563)$/.test(d.model));
+	const handy = chip && Date.now() - began < 25_000 ? await tryClock(chip.address) : [];
+	for (const name of idleButtons.filter(n => !handy.includes(n)))
+		(works || handy.length ? seen : problems).push(zh ? `按 ${name} 没有任何反应` : `Pressing ${name} does nothing`);
+
+	async function tryClock(address: number): Promise<string[]> {
+		const day = Date.UTC(2026, 2, 4);
+		const hm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+		const middle = (script?: (hw: Hardware) => void) => (hw: Hardware) => {
+			for (const k of job.knobs)
+				hw.setAdc(k.pin, 40000);
+			script?.(hw);
+		};
+		clockStart = { at: day + (21 * 60 + 34) * 60000 };
+		const again = await once(0, middle());
+		const moved = again.clocks.find(c => Math.abs(c.at - c.was) > 5000);
+		if (moved) {
+			problems.push(zh ? `重新上电时，程序把时钟芯片从 ${hm(moved.was)} 改成了 ${hm(moved.at)}，电池就白装了。只在芯片自己说停走过（DS3231 读 0x0F 的最高位）的时候才设时间` : `At power-up the program changes the clock chip from ${hm(moved.was)} to ${hm(moved.at)}, so the battery is useless. Only set the time when the chip says it stopped (DS3231: top bit of 0x0F)`);
+			return [];
+		}
+		seen.push(zh ? '断电再上电：时钟芯片的时间没被改动' : 'After a power cut the clock chip keeps its time');
+
+		let seed = 7;
+		const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+		const fiddled = await once(0, middle((hw) => {
+			for (let t = 500; t < 58_000;) {
+				const b = job.buttons[Math.floor(random() * job.buttons.length)];
+				const ms = [120, 120, 120, 1200, 3200][Math.floor(random() * 5)]!;
+				if (b) {
+					hw.at(t, () => hw.press(b.pin, true));
+					hw.at(t + ms, () => hw.press(b.pin, false));
+				}
+				for (const k of job.knobs)
+					hw.at(t + ms + 100, () => hw.setAdc(k.pin, Math.floor(random() * 65535)));
+				t += ms + 400;
+			}
+		}), 60_000);
+		if (fiddled.clocks.length)
+			seen.push(zh ? '按键能校准时间' : 'The buttons can set the time');
+		else if (!/ntptime|settime|stdin|input\(/.test(job.firmware))
+			problems.push(zh ? '按键、旋钮怎么弄都改不了时间：新板子装上电池，时间是乱的，用的人没法校准。留一个校时的办法，比如长按进入调时间' : 'Nothing on the board can set the time, and a new clock chip starts at a random one. Give the user a way to set it, e.g. hold a button to enter time setting');
+
+		const now = [21 * 60 + 34, 21 * 60 + 35];
+		const alarm = again.words.flatMap(w => [...w.matchAll(/(?:^|\D)([01]\d|2[0-3]):([0-5]\d)(?!\d|:\d)/g)].map(m => Number(m[1]) * 60 + Number(m[2]))).find(m => !now.includes(m));
+		const setters = fiddled.clocks.length ? job.buttons.map(b => b.name) : [];
+		if (alarm === undefined || !job.buzzers?.length)
+			return setters;
+		const name = hm(day + alarm * 60000);
+		const D = 8000;
+		clockStart = { at: day + alarm * 60000 - D };
+		const tap = (hw: Hardware, pin: number, t: number, ms = 200) => {
+			hw.at(t, () => hw.press(pin, true));
+			hw.at(t + ms, () => hw.press(pin, false));
+		};
+		let arm: number | undefined;
+		let rings = false;
+		for (const pin of [undefined, ...job.buttons.map(b => b.pin)]) {
+			const r = await once(0, middle(hw => pin !== undefined && tap(hw, pin, 1000)), D + 4000);
+			if (r.heard(D - 500, D + 4000) > 100 && r.heard(2500, D - 700) === 0) {
+				rings = true;
+				arm = pin;
+				break;
+			}
+		}
+		if (!rings) {
+			problems.push(zh ? `屏幕上写着 ${name}，把时钟拨到那一刻，蜂鸣器没响。这要是闹钟，查一下到点的判断；不是闹钟就原样再交一次` : `The screen shows ${name}, but nothing sounds when the clock reaches it. If it is the alarm, check how it is triggered; if not, send the same program again`);
+			return setters;
+		}
+		const stops: string[] = [];
+		const slow: string[] = [];
+		const tomorrow: string[] = [];
+		for (const b of job.buttons) {
+			for (const ms of [200, 1000]) {
+				const jump = D + 14_000;
+				const r = await once(0, middle((hw) => {
+					if (arm !== undefined)
+						tap(hw, arm, 1000);
+					tap(hw, b.pin, D + 4000, ms);
+					hw.at(jump, () => hw.setSensor(address, { skip: 86400000 - 14_000 - 4000 }));
+				}), jump + 9000);
+				if (r.heard(D + 5500, jump) > 0)
+					continue;
+				(ms > 200 ? slow : stops).push(b.name);
+				if (r.heard(jump + 3500, jump + 9000) > 100)
+					tomorrow.push(b.name);
+				break;
+			}
+		}
+		const able = [...stops, ...slow];
+		seen.push(zh ? `${name} 的闹钟到点会响${arm === undefined ? '' : '（要先按键打开）'}` : `The ${name} alarm rings${arm === undefined ? '' : ' (after switching it on with a button)'}`);
+		if (!able.length)
+			problems.push(zh ? '闹钟响了，按哪个键都停不下来，或者停了马上又响。记住这一次已经停过，那一分钟里别再响' : 'No button silences the alarm, or it starts again right away. Remember that this ring was dismissed and stay quiet for the rest of that minute');
+		else if (!stops.length)
+			problems.push(zh ? `闹钟响的时候快按 ${slow.join('、')} 停不下来，要按住才行：放歌时用了长的 sleep，顾不上看按键。每次只睡几毫秒，边放边看` : `While the alarm rings a quick tap on ${slow.join(', ')} is missed; it must be held. The tune sleeps too long: sleep a few ms at a time and check the button in between`);
+		if (able.length && !tomorrow.length)
+			problems.push(zh ? `按 ${able.join('、')} 停掉闹钟以后，第二天同一时间不响了。停这一次就好，别把闹钟关掉；记「响过了」要连日期一起记，或者过了那一分钟就清掉` : `After stopping the alarm with ${able.join(', ')} it does not ring the next day. Dismiss only this ring, do not switch the alarm off; remember it with the date or clear it once the minute has passed`);
+		else if (stops.length)
+			seen.push(zh ? `按 ${stops.join('、')} 能停；按 ${tomorrow.join('、')} 停掉的，第二天照样响` : `${stops.join(', ')} stop it; after ${tomorrow.join(', ')} it still rings the next day`);
+		return [...setters, ...able];
 	}
 
 	if (job.lights && brightest > 0) {
