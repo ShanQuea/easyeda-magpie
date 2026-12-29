@@ -147,9 +147,32 @@ npm install
 npm run dev
 ```
 
+## 测试案例
+
+先按上面装好依赖，再一条条跑。每一步对上了打 `✓`，对不上打 `✗` 并说明实际结果。
+
+| 命令 | 干什么 | 预期结果 |
+| --- | --- | --- |
+| `npx tsx examples/check.ts` | 给一块有毛病的板子体检，换一颗电阻再查，最后塞个坏文件 | 5 个 `✓`。先查出 U2 该出 3.3V 实际只有 2.412V，换完电阻就没有必须改的了 |
+| `npx tsx examples/play.ts` | 一句话做盏灯，让程序跑起来，再改颜色，最后塞段坏程序 | 7 个 `✓`。灯会亮，按键有反应，坏程序会报错 |
+| `npx tsx examples/brick.ts` | 往社区交三块积木，一好两坏 | 3 个 `✓`。好的收下，坏的退回并说明原因 |
+| `npx tsx examples/ask.ts` | 让 AI 把灯换成暖色、字改成「晚安」，再撤销 | 4 个 `✓`。只改说到的，撤销就回到原样 |
+
+前三个不用接 AI，也不用装嘉立创EDA。第四个要先在软件里接好 AI。
+
+**模型实跑记录**：2026-12-29，DeepSeek（`deepseek-v4.1-flash`，OpenAI 兼容接口），案例四 4 个 `✓`，用时 6 秒。
+
+全部自动测试：`npm test`。
+
 ## 参与
 
 用着哪里不顺、想要什么功能，直接提 [Issue](https://github.com/ShanQuea/easyeda-magpie/issues)。觉得好玩，点个 Star。
+
+## 参赛
+
+灵鹊参加了[嘉立创EDA AI 驱动硬件开发工具生态热身赛](https://oshwhub.com/activities/ai-hardware-tool-ecosystem)，做到哪儿了见[目标验收表](./docs/acceptance.md)。
+
+参赛话题：#嘉立创EDA AI生态热身赛
 
 ## 许可证
 
