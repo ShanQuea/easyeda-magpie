@@ -32,6 +32,7 @@ export interface WorkRecord {
 	noStamp?: boolean;
 	/** 嘉立创导出的原理图，一页一个文件 */
 	sheets?: Array<{ name: string; file: string; at: number }>;
+	kept?: string[];
 	check?: CheckInfo;
 	order?: OrderInfo;
 	/** 从列表里拿掉了（工程文件还在） */

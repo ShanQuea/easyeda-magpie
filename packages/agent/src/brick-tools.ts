@@ -148,7 +148,7 @@ export async function checkParts(ctx: ToolContext, bricks: Array<Brick | string>
 			if (!candidate)
 				problems.push(`${part.key} ${part.lcsc}: not found in the library`);
 			else if (candidate.stock !== undefined && candidate.stock <= 0)
-				problems.push(`${part.key} ${part.lcsc} ${candidate.mpn ?? ''}: no assembly stock`);
+				info.push(`${part.key} ${part.lcsc} ${candidate.mpn ?? ''}: no assembly stock now; the user is asked whether to keep it when it is drawn`);
 			if (!pins) {
 				problems.push(`${part.key} ${part.lcsc}: could not read symbol pins`);
 				continue;

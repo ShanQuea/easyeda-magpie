@@ -60,6 +60,7 @@ export interface Problem {
 	refs: string[];
 	/** 板上的位置，mm */
 	at?: Array<[number, number]>;
+	stock?: string[];
 }
 
 export interface CheckInfo {

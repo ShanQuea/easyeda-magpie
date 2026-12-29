@@ -15,6 +15,7 @@ export interface MfgFinding {
 	message: string;
 	refs?: string[];
 	nets?: string[];
+	lcsc?: string[];
 	measured?: number;
 	limit?: number;
 	verified?: boolean;
@@ -585,11 +586,11 @@ function checkBom(ctx: Ctx, snapshot: Snapshot, assembly: Assembly, options: Mfg
 			lifecycle.push(`${lcsc} ${first.mpn ?? ''} ${life.status.toUpperCase()}${life.evidence ? `: ${life.evidence.slice(0, 120)}` : ''}`.trim());
 	}
 	if (missing.length)
-		ctx.findings.push({ id: 'bom-missing', severity: 'error', category: 'bom', message: t(ctx, `嘉立创贴片库查不到：${missing.join('；')}`, `Not listed by JLC for assembly: ${missing.join('; ')}`), verified: true });
+		ctx.findings.push({ id: 'bom-missing', severity: 'error', category: 'bom', message: t(ctx, `嘉立创贴片库查不到：${missing.join('；')}`, `Not listed by JLC for assembly: ${missing.join('; ')}`), lcsc: missing.map(m => m.split(' ')[0]!), verified: true });
 	if (out.length)
-		ctx.findings.push({ id: 'bom-out', severity: 'error', category: 'bom', message: t(ctx, `缺货：${out.join('；')}`, `Out of stock: ${out.join('; ')}`), verified: true });
+		ctx.findings.push({ id: 'bom-out', severity: 'error', category: 'bom', message: t(ctx, `缺货：${out.join('；')}`, `Out of stock: ${out.join('; ')}`), lcsc: out.map(m => m.split(' ')[0]!), verified: true });
 	if (own.length)
-		ctx.findings.push({ id: 'bom-user-supplied', severity: 'info', category: 'bom', message: t(ctx, `嘉立创贴不了、用户说自己买来焊：${own.join('；')}`, `Not assembled by JLC, supplied and soldered by the user: ${own.join('; ')}`), verified: true });
+		ctx.findings.push({ id: 'bom-user-supplied', severity: 'info', category: 'bom', message: t(ctx, `嘉立创贴不了、用户说照用，等补货或自己焊：${own.join('；')}`, `Not assembled by JLC, kept by the user, who waits for stock or solders them: ${own.join('; ')}`), verified: true });
 	if (low.length)
 		ctx.findings.push({ id: 'bom-low', severity: 'warning', category: 'bom', message: t(ctx, `库存不够做 ${quantity} 块：${low.join('；')}`, `Not enough stock for ${quantity} boards: ${low.join('; ')}`), verified: true });
 	if (lifecycle.length)

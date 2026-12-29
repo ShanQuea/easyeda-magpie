@@ -95,7 +95,7 @@ async function call(ctx: ToolContext, stage: BuildStage, name: string, input: Re
 async function must(ctx: ToolContext, stage: BuildStage, name: string, input: Record<string, unknown> = {}): Promise<any> {
 	const value = await call(ctx, stage, name, input);
 	if (value?.applied === false)
-		throw new BoardBuildError(stage, `${name}: ${value.reason ?? 'not applied'}`, value);
+		throw new BoardBuildError(stage, `${name}: ${value.reason ?? 'not applied'}${value.status === 'out-of-stock' ? ` ${value.next}` : ''}`, value);
 	return value;
 }
 

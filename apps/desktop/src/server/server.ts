@@ -220,6 +220,12 @@ export async function startDesktopServer(options: DesktopServerOptions): Promise
 		picture: b => studio.setPicture(String(b.name ?? ''), text(b.data, '图片', MAX_BODY)),
 		build: () => later(studio.build()),
 		check: () => later(studio.check()),
+		keepParts: (b) => {
+			const codes = Array.isArray(b.codes) ? b.codes.filter((c: unknown): c is string => typeof c === 'string' && /^C\d{1,12}$/.test(c)) : [];
+			if (!codes.length)
+				throw new HttpError(400, '哪颗零件不对');
+			studio.keepParts(codes);
+		},
 		order: () => later(studio.order()),
 		stop: () => studio.stop(),
 		say: b => later(studio.say(text(b.text, '这句话', 8000))),

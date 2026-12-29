@@ -4,7 +4,7 @@ import type { OpenBoard, Opener } from './hosts';
 import type { WorkRecord } from './works';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { adjustBoard, brickRefs, buildGift, makeBoard, restoreBrickRefs, runManufacturingCheck, tools, WithImages, Workspace } from '@jlc-magpie/agent';
+import { adjustBoard, brickRefs, buildGift, makeBoard, restoreBrickRefs, runManufacturingCheck, tools, userSupplied, WithImages, Workspace } from '@jlc-magpie/agent';
 import { BOARD_COLORS, builtinLibrary, GIFT_EFFECTS, giftDesign, giftProgram, giftTemplate, PRESET_SHAPES } from '@jlc-magpie/bricks';
 import { defaultCatalog } from '@jlc-magpie/catalog';
 import { checkpointDir, createCheckpoint, listCheckpoints, restoreCheckpoint } from '@jlc-magpie/cli/src/checkpoints';
@@ -65,6 +65,8 @@ export function swapProgram(html: string, firmware: string, title: string, mask?
 	return html.replace(/(<script id="board" type="application\/json">)([\s\S]*?)(<\/script>)/, (_, a: string, json: string, z: string) =>
 		a + JSON.stringify({ ...JSON.parse(json), ...sample, firmware, title, mask }).replace(/</g, '\\u003c') + z);
 }
+
+const MAKEABLE = '工厂做得出来';
 
 const bodyKey = (g: GiftChoice) => JSON.stringify([g.shape, g.image, g.width, g.height, g.leds, g.sound, g.text]);
 
@@ -248,9 +250,17 @@ export class Studio {
 		return this.work;
 	}
 
+	private syncKept(w: WorkRecord): void {
+		const own = userSupplied(this.workspace);
+		w.kept?.forEach(c => own.add(c));
+		if (own.size)
+			w.kept = [...own];
+	}
+
 	private persist(): void {
 		if (!this.work)
 			return;
+		this.syncKept(this.work);
 		this.work.chat = this.brain.store.get().items.flatMap(i => (i.kind === 'user' || i.kind === 'assistant' ? [{ kind: i.kind, text: i.text }] : [])).slice(-60);
 		this.shelf.save(this.work);
 	}
@@ -652,6 +662,8 @@ export class Studio {
 		this.working = { what, since };
 		this.live = undefined;
 		this.failed = undefined;
+		if (this.work)
+			this.syncKept(this.work);
 		this.changed();
 		try {
 			await run(this.abort.signal);
@@ -773,7 +785,9 @@ export class Studio {
 			items.push({ name: '线都接通、没有碰到一起', ok: native.passed });
 		}
 		const category = new Map(report.rules.map(r => [r.id, r.category]));
-		problems.push(...report.findings.map(f => problemOf(f, category.get(f.ruleId))));
+		const kept = userSupplied(this.workspace);
+		const settled = new Set(snapshot.components.filter(c => c.lcsc && kept.has(c.lcsc.toUpperCase())).map(c => c.ref));
+		problems.push(...report.findings.filter(f => f.ruleId !== 'BOM-004' || !f.refs.length || f.refs.some(r => !settled.has(r))).map(f => problemOf(f, category.get(f.ruleId))));
 		const groups: Array<[string, string[]]> = [['供电够用', ['power', 'decoupling', 'derating']], ['零件之间接得对', ['connectivity', 'interface', 'protection']], ['零件买得到', ['bom']], ['摆放合理', ['layout']]];
 		for (const [name, cats] of groups) {
 			const rules = report.rules.filter(r => cats.includes(r.category));
@@ -783,15 +797,14 @@ export class Studio {
 			else if (rules.length)
 				items.push({ name, ok: false, note: '这次没查到' });
 		}
-		const made = await runManufacturingCheck({ ...this.ctx }, { lifecycle: false }).catch(error => ({ error: (error as Error).message })) as { findings?: Array<{ id: string; severity: string; message: string; refs?: string[] }>; error?: string };
+		const made = await runManufacturingCheck({ ...this.ctx }, { lifecycle: false }).catch(error => ({ error: (error as Error).message })) as { findings?: Array<{ id: string; severity: string; message: string; refs?: string[]; lcsc?: string[] }>; error?: string };
 		if (made.findings) {
-			problems.push(...made.findings.map((f): Problem => ({ id: `mfg:${f.id}:${(f.refs ?? []).join()}`, level: f.severity === 'error' ? 'stop' : f.severity === 'warning' ? 'care' : 'tip', title: f.message.length > 70 ? `${f.message.slice(0, 69)}…` : f.message, detail: f.message, refs: f.refs ?? [] })));
-			items.push({ name: '工厂做得出来', ok: !made.findings.some(f => f.severity === 'error') });
+			problems.push(...made.findings.map((f): Problem => ({ id: `mfg:${f.id}:${(f.refs ?? []).join()}`, level: f.severity === 'error' ? 'stop' : f.severity === 'warning' ? 'care' : 'tip', title: f.message.length > 70 ? `${f.message.slice(0, 69)}…` : f.message, detail: f.message, refs: f.refs ?? [], ...f.severity === 'error' && f.lcsc?.length && { stock: f.lcsc } })));
+			items.push({ name: MAKEABLE, ok: !made.findings.some(f => f.severity === 'error') });
 		}
 		else {
-			items.push({ name: '工厂做得出来', ok: false, note: '这次没查到' });
+			items.push({ name: MAKEABLE, ok: false, note: '这次没查到' });
 		}
-		void snapshot;
 		const rank = { stop: 0, care: 1, tip: 2 };
 		return { at: Date.now(), problems: problems.sort((a, b) => rank[a.level] - rank[b.level]), items };
 	}
@@ -806,6 +819,24 @@ export class Studio {
 		});
 	}
 
+	keepParts(codes: string[]): void {
+		const w = this.need();
+		const own = userSupplied(this.workspace);
+		codes.forEach(c => own.add(c));
+		if (w.check) {
+			w.check.problems = w.check.problems.map((p) => {
+				if (!p.stock?.every(c => own.has(c)))
+					return p;
+				const { stock, ...rest } = p;
+				return { ...rest, level: 'tip', title: `没货也照用：${stock!.join('、')}，等补货或者自己买来焊` };
+			});
+			const ok = !w.check.problems.some(p => p.level === 'stop' && p.id.startsWith('mfg:'));
+			w.check.items = w.check.items.map(i => (i.name === MAKEABLE && !i.note ? { ...i, ok } : i));
+		}
+		this.persist();
+		this.changed();
+	}
+
 	order(): Promise<boolean> {
 		const w = this.need();
 		return this.long('准备下单文件', async () => {
@@ -814,10 +845,10 @@ export class Studio {
 				await this.readBoard();
 				w.check = await this.findProblems();
 			}
-			const must = w.check.problems.filter(p => p.level === 'stop').length;
-			if (must) {
+			const must = w.check.problems.filter(p => p.level === 'stop');
+			if (must.length) {
 				this.reach('check');
-				throw new Error(`还有 ${must} 处必须改，改好再出下单文件`);
+				throw new Error(must.every(p => p.stock) ? '有零件没货，先定下来照用还是换一颗' : `还有 ${must.filter(p => !p.stock).length} 处必须改，改好再出下单文件`);
 			}
 			this.reach('order');
 			await this.openBoard();
@@ -870,6 +901,7 @@ export class Studio {
 		if (!words)
 			return;
 		const w = this.need();
+		this.syncKept(w);
 		const { store } = this.brain;
 		if (this.brain.busy) {
 			// 正忙：插进当前这一轮

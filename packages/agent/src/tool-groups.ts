@@ -6,7 +6,7 @@ export type ToolGroup = 'core' | 'bricks' | 'community' | 'shape' | 'schematic-e
 export const TOOL_GROUPS: Record<ToolGroup, { when: string; tools: string[] }> = {
 	'core': {
 		when: 'always loaded: reading the design, parts, guides, questions, plan and memory',
-		tools: ['review_design', 'get_component', 'get_net', 'search_parts', 'get_board', 'get_layout', 'read_guide', 'ask_user', 'locate', 'apply_fix', 'load_tools', 'update_plan', 'remember', 'switch_board', 'design_gift'],
+		tools: ['review_design', 'get_component', 'get_net', 'search_parts', 'keep_out_of_stock', 'get_board', 'get_layout', 'read_guide', 'ask_user', 'locate', 'apply_fix', 'load_tools', 'update_plan', 'remember', 'switch_board', 'design_gift'],
 	},
 	'bricks': {
 		when: 'building a new board from verified circuit bricks (USB-C power, regulators, MCU, LEDs, buttons, displays, sensors) and trying it out in a browser simulator before it is made: the most reliable way to create a design, especially for beginners',

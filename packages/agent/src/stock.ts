@@ -24,6 +24,7 @@ export type StockStatus = 'in-stock' | 'out-of-stock' | 'not-offered' | 'unknown
 
 export interface Availability {
 	lcsc: string;
+	mpn?: string;
 	status: StockStatus;
 	stock?: number;
 	source?: string;
@@ -53,7 +54,7 @@ export async function availability(workspace: Workspace, lcscs: string[], known:
 				const part = found.get(lcsc);
 				if (part) {
 					const stock = part.stock;
-					cache.set(lcsc, { lcsc, stock, source: catalog.source, status: stock === undefined ? 'unknown' : stock > 0 ? 'in-stock' : 'out-of-stock' });
+					cache.set(lcsc, { lcsc, ...part.mpn && { mpn: part.mpn }, stock, source: catalog.source, status: stock === undefined ? 'unknown' : stock > 0 ? 'in-stock' : 'out-of-stock' });
 				}
 				else if (catalog.hasStock) {
 					cache.set(lcsc, { lcsc, source: catalog.source, status: 'not-offered' });
@@ -69,10 +70,12 @@ export async function availability(workspace: Workspace, lcscs: string[], known:
 		const part = known.find(p => p.lcsc.toUpperCase() === lcsc)
 			?? (await workspace.host.searchParts({ lcsc, limit: 1 }).catch(() => []))[0];
 		const stock = part?.stock;
-		cache.set(lcsc, { lcsc, stock, source: 'library', status: stock === undefined ? 'unknown' : stock > 0 ? 'in-stock' : 'out-of-stock' });
+		cache.set(lcsc, { lcsc, ...part?.mpn && { mpn: part.mpn }, stock, source: 'library', status: stock === undefined ? 'unknown' : stock > 0 ? 'in-stock' : 'out-of-stock' });
 	}));
 	return new Map(want.map(l => [l, cache.get(l)!]));
 }
+
+const CHOICE = 'Whether to use it anyway is the user\'s choice: if the user named this part or it fits clearly best, go on with it (reading or drawing it asks them) and never drop it silently; otherwise prefer an equivalent in-stock part';
 
 /** 给模型看的一行：有没有货、多少 */
 export function stockNote(a: Availability | undefined): string | undefined {
@@ -81,10 +84,16 @@ export function stockNote(a: Availability | undefined): string | undefined {
 	if (a.status === 'in-stock')
 		return `in stock (${a.stock})`;
 	if (a.status === 'out-of-stock')
-		return 'OUT OF STOCK at JLCPCB assembly: avoid unless the user agrees to buy it themselves';
+		return `OUT OF STOCK at JLCPCB assembly. ${CHOICE}`;
 	if (a.status === 'not-offered')
-		return 'NOT OFFERED by JLCPCB assembly: avoid unless the user agrees to buy it themselves';
+		return `NOT OFFERED by JLCPCB assembly. ${CHOICE}`;
 	return undefined;
+}
+
+export function meansKeep(answer: string): boolean {
+	const text = answer.replace(/(?:不用|不要|不想|别|不)[换替]|don'?t (?:replace|swap|change)/gi, '照用');
+	return /继续|照用|就用|还是用|保留|自己[买焊有]|[手身]上有|手头有|等(?:补货|到货|有货)|keep|use it|anyway|buy it|have (?:it|some)/i.test(text)
+		&& !/[换替]|别用|不用它|不要它|replace|swap|another|instead/i.test(text);
 }
 
 export async function stockGate(ctx: ToolContext, lcscs: string[], purpose: 'read' | 'draw'): Promise<{ blocked?: Record<string, unknown> }> {
@@ -95,33 +104,40 @@ export async function stockGate(ctx: ToolContext, lcscs: string[], purpose: 'rea
 	if (!short.length)
 		return {};
 	const zh = ctx.locale === 'zh';
-	const list = short.map(a => `${a.lcsc}（${a.status === 'not-offered' ? (zh ? '嘉立创贴片不提供' : 'not offered by JLCPCB assembly') : (zh ? '贴片库存 0' : 'assembly stock 0')}）`).join(zh ? '、' : ', ');
-	const swap = zh ? '换一颗有库存的（推荐）' : 'Pick an in-stock part (recommended)';
-	const keep = zh ? '继续用，我自己买来焊' : 'Keep it, I will buy and solder it myself';
 	const host = workspace.host;
-	if (host.ask && host.supports?.('ask') !== false) {
-		const answer = await host.ask(
-			zh
-				? `${list} 在嘉立创贴片没货，PCBA 贴不了。${purpose === 'read' ? '读它的手册之前' : '画进原理图之前'}先定一下：`
-				: `${list} cannot be assembled by JLCPCB (no stock). Decide before ${purpose === 'read' ? 'reading its datasheet' : 'drawing it'}:`,
-			[
-				{ label: swap, description: zh ? '用 search_parts 找参数相同、有库存的替代料' : 'Find an equivalent in-stock part with search_parts' },
-				{ label: keep, description: zh ? '这颗料不让嘉立创贴，到时候自己买、自己焊' : 'JLCPCB will not place it; you source and solder it' },
-			],
-		);
-		if (answer === keep) {
-			short.forEach(a => own.add(a.lcsc));
-			return {};
-		}
+	const canAsk = host.ask && host.supports?.('ask') !== false;
+	const keep = zh ? '继续用这个型号' : 'Keep this part';
+	const swap = zh ? '换一颗有货的' : 'Switch to an in-stock part';
+	const left: Array<{ part: Availability; answer?: string }> = [];
+	const groups = short.length <= 3 ? short.map(a => [a]) : [short];
+	for (const group of groups) {
+		const names = group.map(a => a.mpn ? (zh ? `${a.mpn}（${a.lcsc}）` : `${a.mpn} (${a.lcsc})`) : a.lcsc).join(zh ? '、' : ', ');
+		const why = group.every(a => a.status === 'not-offered') ? (zh ? '嘉立创不提供贴片' : 'is not offered by JLCPCB assembly') : (zh ? '嘉立创现在没货' : 'is out of stock at JLCPCB');
+		const answer = canAsk
+			? await host.ask!(zh ? `${names} ${why}，还用吗？` : `${names} ${why}. Use it anyway?`, [
+					{ label: keep, description: zh ? '照这个型号画。等补货再下单，或者自己买来焊' : 'Draw it as is. Order when it is back in stock, or buy and solder it yourself' },
+					{ label: swap, description: zh ? '找一颗参数一样、有库存的' : 'Find an equivalent part that is in stock' },
+				])
+			: undefined;
+		if (answer !== undefined && (answer === keep || (answer !== swap && meansKeep(answer))))
+			group.forEach(a => own.add(a.lcsc));
+		else
+			left.push(...group.map(part => ({ part, ...answer !== undefined && { answer } })));
 	}
+	if (!left.length)
+		return {};
+	const codes = left.map(x => x.part.lcsc).join(', ');
+	const typed = left.find(x => x.answer !== undefined && x.answer !== swap)?.answer;
+	const decided = left.every(x => x.answer === swap);
 	return {
 		blocked: {
 			applied: false,
 			status: 'out-of-stock',
-			outOfStock: short.map(a => ({ lcsc: a.lcsc, status: a.status, ...a.stock !== undefined && { stock: a.stock }, source: a.source })),
-			next: purpose === 'read'
-				? 'Do not read this datasheet. Pick an in-stock equivalent with search_parts (check its stock first), or ask the user whether they will buy this part themselves.'
-				: 'Nothing was drawn. Replace these parts with in-stock equivalents found by search_parts, or ask the user whether they will buy them themselves, then call again.',
+			reason: `${codes}: out of stock; ${decided ? 'the user chose to replace it' : typed !== undefined ? `the user answered: ${typed}` : 'the user has not decided yet'}.`,
+			outOfStock: left.map(({ part: a }) => ({ lcsc: a.lcsc, ...a.mpn && { mpn: a.mpn }, status: a.status, ...a.stock !== undefined && { stock: a.stock }, source: a.source })),
+			next: `${purpose === 'read' ? 'The datasheet was not read.' : 'Nothing was drawn.'} ${decided
+				? 'Find in-stock equivalents with search_parts and call again with them.'
+				: `${typed !== undefined ? 'Follow the user\'s answer.' : 'Do not decide for the user and do not refuse the part: ask whether to keep it or switch to an in-stock one.'} To keep it, call keep_out_of_stock with these LCSC numbers and repeat this call; to switch, find in-stock equivalents with search_parts.`}`,
 		},
 	};
 }

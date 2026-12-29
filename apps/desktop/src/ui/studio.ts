@@ -175,7 +175,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 			view = 'flat';
 			lit = { refs: p.refs, at: p.at };
 			update();
-		} }, h('em', {}, LEVEL[p.level]), h('span', {}, p.title), p.refs.length ? h('small', {}, `点一下，在板子上指给你看`) : false), p.detail && p.detail !== p.title && h('details', {}, h('summary', {}, '详细'), h('pre', {}, p.detail)), p.level !== 'tip' && state.env.ai && h('button', { class: 'link', onclick: () => say(`帮我修一下这个问题，并用大白话告诉我改了什么：${p.detail ?? p.title}${p.refs.length ? `（${p.refs.join('、')}）` : ''}`) }, '让灵鹊修'));
+		} }, h('em', {}, p.stock ? '你来定' : LEVEL[p.level]), h('span', {}, p.title), p.refs.length ? h('small', {}, `点一下，在板子上指给你看`) : false), p.detail && p.detail !== p.title && h('details', {}, h('summary', {}, '详细'), h('pre', {}, p.detail)), p.stock && h('div', { class: 'line' }, h('button', { class: 'soft', onclick: () => act('keepParts', { codes: p.stock }) }, '继续用这个型号'), state.env.ai && h('button', { class: 'soft', onclick: () => say(`这些零件没货，帮我换成参数一样、有货的：${p.stock!.join('、')}`) }, '换一颗有货的')), !p.stock && p.level !== 'tip' && state.env.ai && h('button', { class: 'link', onclick: () => say(`帮我修一下这个问题，并用大白话告诉我改了什么：${p.detail ?? p.title}${p.refs.length ? `（${p.refs.join('、')}）` : ''}`) }, '让灵鹊修'));
 	}
 
 	function checkStep(): HTMLElement[] {
@@ -188,7 +188,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 		const must = c.problems.filter(p => p.level === 'stop');
 		const rest = c.problems.filter(p => p.level !== 'stop');
 		return [
-			h('h2', { class: must.length ? 'bad' : 'good' }, must.length ? `有 ${must.length} 处要改` : '没有必须改的地方'),
+			h('h2', { class: must.length ? 'bad' : 'good' }, must.length ? (must.every(p => p.stock) ? '有零件没货，你来定' : `有 ${must.length} 处要改`) : '没有必须改的地方'),
 			h('ul', { class: 'ticks' }, c.items.map(i => h('li', { class: i.ok ? 'ok' : i.note ? 'unknown' : 'no' }, icon(i.ok ? 'check' : i.note ? 'next' : 'cross'), i.name, i.note && h('small', {}, i.note)))),
 			must.length > 0 && h('ul', { class: 'problems' }, must.map(problem)),
 			rest.length > 0 && h('details', { class: 'more' }, h('summary', {}, `另外 ${rest.length} 条，不影响做出来`), h('ul', { class: 'problems' }, rest.map(problem))),

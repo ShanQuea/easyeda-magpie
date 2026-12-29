@@ -31,6 +31,7 @@ export { comparePartCandidates, isDeprecatedLifecycle, lifecycleWarning, needsLi
 export type { PartLifecycle } from './selection';
 export type { BoardSwitch, MemoryScope, Plan, PlanItem, PlanStatus } from './session-tools';
 export { MEMORY_MAX_CHARS, memoryPrompt, parsePlan } from './session-tools';
+export { userSupplied } from './stock';
 export type { OwnPart } from './stock';
 export type { RoleCard, RoleId, Team } from './team';
 export { describeImages, reviewerTool, ROLES } from './team';

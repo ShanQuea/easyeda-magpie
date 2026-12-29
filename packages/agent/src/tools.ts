@@ -27,7 +27,7 @@ import { comparePartCandidates, isDeprecatedLifecycle, lifecycleWarning, partLif
 import { sessionTools } from './session-tools';
 import { shapeTools } from './shape-tools';
 import { simTools } from './sim-tools';
-import { availability, ownNote, ownPartOf, stockGate, stockNote } from './stock';
+import { availability, ownNote, ownPartOf, stockGate, stockNote, userSupplied } from './stock';
 import { strategyTools } from './strategy';
 import { repairTrackTool } from './track-repair';
 import { trackTools } from './track-tools';
@@ -117,7 +117,7 @@ export const tools: Tool[] = [
 	},
 	{
 		name: 'search_parts',
-		description: 'Search the EasyEDA / LCSC part library. When several searches are independent, issue them together in the same turn so they can run concurrently. Results include specs, datasheet, live JLCPCB assembly stock and lifecycle evidence when available; out-of-stock parts are listed last and marked. Choose an in-stock part BEFORE reading its datasheet or drawing it: reading or drawing an out-of-stock part first asks the user whether they will buy it themselves. Lifecycle unknown means unverified, not active. Prefer active parts with adequate specs; do not select NRND/obsolete parts for a new design without explicit user approval. Use value + footprint only for true drop-in candidates; check symbol pins and footprint before drawing.',
+		description: 'Search the EasyEDA / LCSC part library. When several searches are independent, issue them together in the same turn so they can run concurrently. Results include specs, datasheet, live JLCPCB assembly stock and lifecycle evidence when available; out-of-stock parts are listed last and marked. Between equivalent parts choose one in stock BEFORE reading its datasheet or drawing it. Out of stock never means forbidden: when the user named the part or nothing else fits, use it; reading or drawing it asks the user whether to go on with it. Lifecycle unknown means unverified, not active. Prefer active parts with adequate specs; do not select NRND/obsolete parts for a new design without explicit user approval. Use value + footprint only for true drop-in candidates; check symbol pins and footprint before drawing.',
 		input: {
 			type: 'object',
 			properties: {
@@ -147,6 +147,20 @@ export const tools: Tool[] = [
 						...own ? { userParts: ownNote(own) } : stockNote(a) && { availability: stockNote(a) },
 					};
 				});
+		},
+	},
+	{
+		name: 'keep_out_of_stock',
+		description: 'Record that the user decided to keep parts JLCPCB has no stock of (they will wait for stock, or buy and solder them). Call it only after the user said so in their own words; reading and drawing these parts then goes ahead without asking again, and the pre-order check no longer counts them as errors.',
+		input: { type: 'object', properties: { lcsc: strList('LCSC numbers, e.g. ["C16581"]') }, required: ['lcsc'] },
+		async run({ workspace }, { lcsc }) {
+			const codes = asList(lcsc).map(c => c.trim().toUpperCase());
+			const bad = codes.filter(c => !/^C\d+$/.test(c));
+			if (!codes.length || bad.length)
+				throw new Error(`Give LCSC numbers such as C16581${bad.length ? `; not valid: ${bad.join(', ')}` : ''}`);
+			const own = userSupplied(workspace);
+			codes.forEach(c => own.add(c));
+			return { kept: codes };
 		},
 	},
 	{

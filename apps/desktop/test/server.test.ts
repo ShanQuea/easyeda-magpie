@@ -30,6 +30,22 @@ describe('桌面端服务', () => {
 		expect((await fetch(app.url)).status).toBe(200);
 	});
 
+	it('没货的零件由用户定：说照用就不再算必须改，记在作品里', async () => {
+		expect((await call('start', { template: 'cat-lamp' })).status).toBe(200);
+		const work = (app.studio as any).work;
+		work.check = { at: 1, items: [{ name: '零件买得到', ok: true }, { name: '工厂做得出来', ok: false }], problems: [{ id: 'mfg:bom-out:', level: 'stop', title: '缺货：C16581 (U1)', refs: [], stock: ['C16581'] }, { id: 'x', level: 'care', title: '别的', refs: [] }] };
+		expect((await call('keepParts', { codes: ['TP4056'] })).status).toBe(400);
+		expect((await call('keepParts', { codes: ['C16581'] })).status).toBe(200);
+		const check = app.studio.state().work!.check!;
+		expect(check.problems.map(p => p.level)).toEqual(['tip', 'care']);
+		expect(check.problems[0]).toMatchObject({ title: expect.stringContaining('没货也照用：C16581') });
+		expect(check.items).toEqual([{ name: '零件买得到', ok: true }, { name: '工厂做得出来', ok: true }]);
+		await call('home');
+		await call('open', { id: work.id });
+		expect((app.studio as any).work.kept).toEqual(['C16581']);
+		await call('home');
+	}, 60_000);
+
 	it('不认识的动作和原型上的名字都是 404', async () => {
 		expect((await call('nope')).status).toBe(404);
 		expect((await call('constructor')).status).toBe(404);
