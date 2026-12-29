@@ -1,39 +1,148 @@
 <div align="center">
   <img src="apps/desktop/shell/icons/icon.png" width="112" alt="">
   <h1>灵鹊 · EasyEDA Magpie</h1>
-  <p>说一句话，AI 在嘉立创EDA 里把板子画出来。</p>
-  <p><a href="https://github.com/ShanQuea/easyeda-magpie/releases/latest"><b>下载 Windows 安装包</b></a></p>
+  <p><b>嘉立创EDA 专业版的 AI 硬件设计师</b><br>从一个想法，直通下单文件</p>
+  <p>
+    <a href="https://github.com/ShanQuea/easyeda-magpie/releases/latest"><img src="https://img.shields.io/github/v/release/ShanQuea/easyeda-magpie?label=%E4%B8%8B%E8%BD%BD&color=e8a33d" alt="下载"></a>
+    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-3b82f6" alt="Windows 10 / 11">
+    <img src="https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA-%E4%B8%93%E4%B8%9A%E7%89%88-1f6feb" alt="嘉立创EDA 专业版">
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-22a06b" alt="MIT"></a>
+  </p>
+  <p><a href="https://github.com/ShanQuea/easyeda-magpie/releases/latest"><b>下载 Windows 安装包</b></a> · <a href="#能干什么">能干什么</a> · <a href="#三分钟上手">上手</a> · <a href="#常见问题">常见问题</a></p>
 </div>
 
-![说想做什么](docs/images/new.jpg)
+![灵鹊画的力反馈旋钮主板](docs/images/knob.jpg)
 
-不会画板也能用：说想做什么，在旁边看着它画，哪里不满意就直接说。画完是一份正常的嘉立创EDA 工程，打开就能接着改。
+<p align="center"><sub>灵鹊画的力反馈旋钮主板。嘉立创EDA 导出 3D 后渲染，旋钮外壳和灯效为示意。</sub></p>
 
-| 画原理图 | 摆件、连线 |
+想做块板子，卡在不会画？把想法打进去，选型、原理图、布局、布线、检查、下单文件，灵鹊一路做到底。你就坐旁边看，看哪儿不对，说一声就改。
+
+## 看它画
+
+![从原理图到布线，全程可见](docs/images/draw.webp)
+
+<p align="center"><sub>真实界面，画面加速过</sub></p>
+
+## 能干什么
+
+### 一句话开工
+
+![新建](docs/images/new.jpg)
+
+- **说人话就行**：「门口装个铃铛」「做个桌面温湿度计」，写详细点、丢参数进来也接得住。
+- **自己挑料**：按需求选芯片、配外围，顺手看库存。手头有料就登记进「我的料」，先用你有的。
+- **真看手册**：引脚、参数、典型电路都去芯片手册里查，出处留着，随时能对。
+- **拿不准会问**：关键的地方先跟你确认，不闷头瞎画。
+
+### 画的是真工程
+
+- **原理图**：按功能分块，框好、标好，人看得懂。
+- **PCB**：自动摆件、自动布线、自动铺铜，差分线、大电流都照顾到。
+- **四层板、异形板**：圆的、心形、猫头、云朵都行，丢张图片进来，照着轮廓切板。
+- **成品是标准的嘉立创EDA 工程**：打开就能接着改，不锁你。
+
+### 边画边看，边看边改
+
+- 图纸、走线、程序实时出现，正在画哪一块、干什么用的，都用大白话写着。
+- 随时插话：「灯换成暖色」「接口挪到右边」。改错了能撤回。
+- 点一下零件，告诉你它是谁、干什么的，不懂电路也看得明白。
+
+### 板子还没做，先玩起来
+
+![试玩](docs/images/play.webp)
+
+- 程序真的在电脑上跑，灯会亮、按键能按、喇叭会响、屏幕有字。
+- 板子画完，画面就换成它自己的 3D，前后左右随便转。
+- 手机连同一个 WiFi，扫码就能玩。
+- 支持 ESP32-C3、RP2040、ATmega328P（Arduino）、STM32G030、CH32V003。
+
+### 下单前替你把关
+
+- 36 条设计规则：供电、去耦、上拉、限流、晶振、Type-C、线宽、过孔、间距……逐条过。
+- 再加一遍嘉立创EDA 自带的规则检查，问题用大白话讲清楚，能修的直接修。
+- 你自己画的老工程也能拿来体检，改之前都会先问你。
+- 查完一键导出下单文件。
+
+### 电路积木
+
+![积木库](docs/images/bricks.jpg)
+
+- 内置 18 块常用电路：供电、主控、灯、屏幕、传感器、按键、蜂鸣器……拿来就拼。
+- 每块都带原理图、零件编号和用法。
+- 自己调好的电路也能存成积木，下次直接用。
+
+### 不会画，也能送人
+
+爱心灯、猫猫灯、云朵灯、星星小夜灯、名字灯牌、会唱歌的生日牌，六种现成样子。换形状、换颜色、换灯效、写上名字，不用接 AI 也能玩。做完还有一张作品卡，能署名、能存成海报。
+
+## 拿块有难度的试试
+
+<img src="docs/images/knob-top.jpg" width="420" align="right" alt="力反馈旋钮主板">
+
+开头那块板，就给了一段话：
+
+> 做一块力反馈智能旋钮的主板，四层板，圆形。旋钮由一颗小无刷电机带着，要真正的 FOC 控制……
+
+| | |
 | --- | --- |
-| ![画原理图](docs/images/draw.jpg) | ![摆件和连线](docs/images/board.jpg) |
+| 板子 | 圆形，四层 |
+| 零件 | 92 个 |
+| 主控 | STM32G431 |
+| 电机驱动 | DRV8316C，三相电流检测 |
+| 供电 | Type-C 快充取 12V |
+| 灯 | 一圈 12 颗彩灯 |
+| 画图的模型 | DeepSeek |
+| 规则检查 | 0 处错误 |
 
-## 安装
+<br clear="right">
 
-到 [Releases](https://github.com/ShanQuea/easyeda-magpie/releases/latest) 下载 `Magpie_*_x64-setup.exe`，双击安装。支持 Windows 10 / 11。
+## 三分钟上手
 
-安装包没有签名证书，Windows 可能弹「已保护你的电脑」：点「更多信息」→「仍要运行」。
+1. 到 [Releases](https://github.com/ShanQuea/easyeda-magpie/releases/latest) 下载 `Magpie_*_x64-setup.exe`，双击安装。
+2. 打开就能选样子、改灯光、试玩。
+3. 要画真板子，装上 [嘉立创EDA 专业版](https://lceda.cn)，灵鹊会自己找到它。
+4. 要用一句话做任意东西，点左下角「AI」，接上自己的模型。
 
-- 选样子、改灯光、试玩：装好就能玩。
-- 画真板子：要装嘉立创EDA 专业版。
-- 用一句话做别的东西：在左下角「AI」里接上自己的模型。密钥只存在你自己电脑上。
+| 想干什么 | 要装嘉立创EDA | 要接 AI |
+| --- | :---: | :---: |
+| 选样子、改灯光、试玩、手机扫码 | | |
+| 把样子画成真板子、导出下单文件 | ✓ | |
+| 一句话做任意板子、随便聊着改 | ✓ | ✓ |
 
-AI 会出错，下单前自己看一遍检查结果。大电流、接市电、带锂电池的板子，请找懂的人把关。
+**能接哪些模型**：DeepSeek、Claude、OpenAI、Gemini、通义千问、智谱 GLM、Kimi、豆包、OpenRouter，还有任何兼容接口。画图、审查、查资料、看图可以各用一个模型，贵的便宜的搭着来。
+
+## 常见问题
+
+**装的时候 Windows 弹「已保护你的电脑」？**
+安装包没有买签名证书。点「更多信息」→「仍要运行」，不放心就核对 Releases 里的 `SHA256SUMS.txt`。
+
+**要钱吗？**
+软件免费开源。接 AI 的费用由你选的那家收。
+
+**我的密钥和工程会传出去吗？**
+密钥和工程都存在你自己电脑上。用 AI 时，对话和板子的内容会发给你接的那家模型。
+
+**画出来能直接下单吗？**
+AI 也会画错，下单前自己过一遍。大电流、接市电、带锂电池的，一定找个懂的人看看。
+
+**支持 Mac 和 Linux 吗？**
+目前只有 Windows。
 
 ## 从源码跑
 
 需要 Windows 和 Node.js 22 以上。
 
 ```sh
+git clone https://github.com/ShanQuea/easyeda-magpie.git
+cd easyeda-magpie
 npm install
 npm run dev
 ```
 
+## 参与
+
+用着哪里不顺、想要什么功能，直接提 [Issue](https://github.com/ShanQuea/easyeda-magpie/issues)。觉得好玩，点个 Star。
+
 ## 许可证
 
-[MIT](./LICENSE)。第三方内容见 [NOTICE](./NOTICE.md)。
+[MIT](./LICENSE)。第三方内容见 [NOTICE](./NOTICE.md)。灵鹊是独立项目，不是嘉立创官方产品。
