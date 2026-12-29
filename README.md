@@ -160,7 +160,16 @@ npm run dev
 
 前三个不用接 AI，也不用装嘉立创EDA。第四个要先在软件里接好 AI。
 
-**模型实跑记录**：2026-12-29，DeepSeek（`deepseek-v4.1-flash`，OpenAI 兼容接口），案例四 4 个 `✓`，用时 6 秒。
+**模型实跑记录**：2026-12-29，版本 `c0bcd05`，都是跑 `npx tsx examples/ask.ts`。
+
+| 厂商 | 模型 | 结果 | 用时 |
+| --- | --- | --- | ---: |
+| DeepSeek | `deepseek-flash` | 4 个 `✓` | 7 秒 |
+| OpenAI | `gpt-6-sol` | 4 个 `✓` | 7 秒 |
+| Google | `gemini-3.8-flash` | 4 个 `✓` | 26 秒 |
+| xAI | `grok-4.7-fast` | 4 个 `✓` | 8 秒 |
+
+DeepSeek 走官方接口，另外三家走第三方兼容接口。想换一家试，到软件的「AI」里换掉主设计师，再跑一遍。
 
 全部自动测试：`npm test`。
 
