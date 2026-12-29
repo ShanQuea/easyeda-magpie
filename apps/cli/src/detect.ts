@@ -177,7 +177,7 @@ export async function lcedaPlaces(deps: DetectDeps): Promise<Array<{ path: strin
 export async function verifyLceda(path: string, source: LcedaSource, deps: DetectDeps): Promise<LcedaCandidate> {
 	if (/[\\/]/.test(path) && !deps.exists(path))
 		return { path, source, ok: false, error: '文件不存在' };
-	const reply = await deps.run(path, ['--help'], VERIFY_TIMEOUT);
+	const reply = await deps.run(path, ['--help'], VERIFY_TIMEOUT) ?? await deps.run(path, ['--help'], 3 * VERIFY_TIMEOUT);
 	if (!reply)
 		return { path, source, ok: false, error: '运行失败或超时' };
 	const m = /JLCEDA Pro\s+v?([\w.-]+)/.exec(reply.stdout);

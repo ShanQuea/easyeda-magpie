@@ -82,6 +82,17 @@ describe('找 lceda-pro', () => {
 		expect(await verifyLceda('lceda-pro', 'path', deps)).toMatchObject({ ok: false, error: '运行失败或超时' });
 	});
 
+	it('电脑忙、头一次没等到：再试一次，不说成没装', async () => {
+		const waits: number[] = [];
+		const deps = fakeDeps();
+		deps.run = async (_file, _args, timeout) => {
+			waits.push(timeout);
+			return waits.length > 1 ? { status: 0, stdout: HELP } : undefined;
+		};
+		expect(await verifyLceda('lceda-pro', 'path', deps)).toMatchObject({ ok: true, version: '4.1.105.0339a6cd' });
+		expect(waits[1]).toBeGreaterThan(waits[0]!);
+	});
+
 	it('用哪个：配置 > MAGPIE_LCEDA > 扫到的第一个能用的', () => {
 		const found = [{ path: 'a', source: 'dir' as const, ok: false }, { path: 'b', source: 'dir' as const, ok: true }];
 		expect(chooseLceda(found, 'cfg', 'env')).toBe('cfg');
