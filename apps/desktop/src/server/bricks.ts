@@ -2,9 +2,9 @@ import type { Brick, BrickStanding } from '@jlc-magpie/bricks';
 import type { Community, CommunityIndex } from '@jlc-magpie/bricks/community';
 import type { BrickShelf, CommunityShelf } from '../shared/types';
 import { brickHash, builtinLibrary, screenBrick, standingOf, validateBrick } from '@jlc-magpie/bricks';
-import { issuePage, openShelf, publicBrick, publishPage } from '@jlc-magpie/bricks/github';
+import { issuePage, publicBrick, publishPage } from '@jlc-magpie/bricks/github';
 import { readProofs, readUserBricks, removeUserBrick, saveUserBrick } from '@jlc-magpie/bricks/node';
-import { openCommunity } from '@jlc-magpie/cli/src/community';
+import { openCommunity, repoShelf } from '@jlc-magpie/cli/src/community';
 import { readUserConfig, writeUserConfig } from '@jlc-magpie/cli/src/user-config';
 
 async function mine(): Promise<Array<{ brick: Brick; standing: BrickStanding }>> {
@@ -24,7 +24,7 @@ async function openAny(): Promise<{ community: Community; index: CommunityIndex;
 	const own = openCommunity();
 	if (own)
 		return { community: own, index: await own.index(), own: true };
-	const shelf = await openShelf();
+	const shelf = await repoShelf();
 	return shelf && { ...shelf, own: false };
 }
 
