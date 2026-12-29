@@ -51,7 +51,7 @@ describe('桌面端服务', () => {
 		expect((await call('constructor')).status).toBe(404);
 	});
 
-	it('AI 一句话分几步改，撤销一次就回到说话之前', async () => {
+	it('一句话分几步改，撤销一次就回到说话之前', async () => {
 		const { studio } = app;
 		await call('start', { template: 'cat-lamp' });
 		const before = studio.state().work!.gift!;
