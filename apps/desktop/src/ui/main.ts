@@ -6,6 +6,7 @@ import { bricksPage, reviewPage, worksPage } from './lists';
 import { enter } from './motion';
 import { nav } from './nav';
 import { newPage } from './new-page';
+import { partsPage } from './parts';
 import { settingsPage } from './settings';
 import { studio } from './studio';
 
@@ -46,7 +47,7 @@ function go(next: Page) {
 		draw();
 }
 const side = nav({ page: () => page, go });
-const PAGES = { new: () => newPage(go), bricks: bricksPage, works: () => worksPage(() => go('new')), review: reviewPage, ai: aiPage, settings: prefs };
+const PAGES = { new: () => newPage(go), bricks: bricksPage, parts: partsPage, works: () => worksPage(() => go('new')), review: reviewPage, ai: aiPage, settings: prefs };
 const lost = h('div', { class: 'lost', hidden: true }, '灵鹊的后台停了，关掉窗口重新打开就好。');
 
 let screen: { id: string; node: HTMLElement; update: () => void; point?: (refs: string[]) => void } | undefined;

@@ -4,8 +4,8 @@ import { bird } from './bird';
 import { h, icon, live } from './dom';
 import { glider } from './motion';
 
-export type Page = 'new' | 'works' | 'bricks' | 'review' | 'ai' | 'settings';
-const PAGES: Array<[Page, string, string]> = [['new', '新建', 'compose'], ['works', '作品', 'folder'], ['bricks', '积木库', 'bricks'], ['review', '检查板子', 'inspect']];
+export type Page = 'new' | 'works' | 'bricks' | 'parts' | 'review' | 'ai' | 'settings';
+const PAGES: Array<[Page, string, string]> = [['new', '新建', 'compose'], ['works', '作品', 'folder'], ['bricks', '积木库', 'bricks'], ['parts', '我的料', 'drawer'], ['review', '检查板子', 'inspect']];
 
 export const ledOf = (g?: GiftChoice) => (!g ? undefined : g.effect === 'rainbow' ? 'conic-gradient(#ff5b5b, #ffd34d, #4be08a, #4db8ff, #b06bff, #ff5b5b)' : g.effect === 'candle' ? '#ff9a3c' : `rgb(${g.color.join(' ')})`);
 

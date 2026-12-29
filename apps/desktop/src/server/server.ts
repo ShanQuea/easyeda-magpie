@@ -286,6 +286,10 @@ export async function startDesktopServer(options: DesktopServerOptions): Promise
 			}
 			studio.refreshAi();
 		},
+		// 我的料：和命令行用同一份
+		parts: () => readUserConfig().parts ?? { items: [] },
+		partsSave: b => change(c => ({ ...c, parts: { items: b.items ?? [], notes: b.notes } })),
+		partsFind: b => askConfig('/api/parts/search', { ...Array.isArray(b.codes) ? { codes: b.codes } : { keyword: b.keyword }, proxy: readUserConfig().proxy }),
 		sign: b => studio.sign(typeof b.name === 'string' ? b.name : '', b.stamp !== false),
 		config: async () => openOutside((await configServer()).url),
 	};

@@ -50,6 +50,7 @@ const ICONS: Record<string, string> = {
 	file: 'M6 3h8l4 4v14H6zM14 3v4h4',
 	bricks: 'M5.5 4.5h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4a1 1 0 011-1zM14.5 4.5h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4a1 1 0 011-1zM5.5 13.5h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4a1 1 0 011-1zM14.5 13.5h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4a1 1 0 011-1z',
 	team: 'M9 11a3.2 3.2 0 100-6.4A3.2 3.2 0 009 11zM3.5 19.5a5.5 5.5 0 0111 0M15.5 5a3 3 0 010 5.8M17 14.6a5.2 5.2 0 013.5 4.9',
+	drawer: 'M5 4.5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1v-13a1 1 0 011-1zM4 12h16M10 8.3h4M10 15.7h4',
 	inspect: 'M10.5 17a6.5 6.5 0 100-13 6.5 6.5 0 000 13zM15.5 15.5L20 20M8 10.5l2 2 3.5-3.5',
 };
 export function icon(name: keyof typeof ICONS | string): SVGElement {

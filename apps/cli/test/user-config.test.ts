@@ -410,7 +410,9 @@ describe('我的料', () => {
 			expect(byName.status).toBe(200);
 			expect(byName.body).toEqual({ source: 'fake', hasStock: true, parts: [{ lcsc: 'C16581', mpn: 'TP4056', manufacturer: 'TOPPOWER', package: 'ESOP-8', partClass: 'extended', stock: 1200 }] });
 			expect((await call(server, 'POST', '/api/parts/search', { body: { keyword: 'c16581' } })).body.parts).toHaveLength(1);
-			expect(asked).toEqual(['search TP4056', 'lookup C16581']);
+			expect((await call(server, 'POST', '/api/parts/search', { body: { codes: ['c16581', 'C999', 'x'] } })).body.parts).toHaveLength(1);
+			expect(asked).toEqual(['search TP4056', 'lookup C16581', 'lookup C16581,C999']);
+			expect((await call(server, 'POST', '/api/parts/search', { body: { codes: Array.from({ length: 101 }, (_, i) => `C${i}`) } })).status).toBe(400);
 			expect((await call(server, 'POST', '/api/parts/search', { body: { keyword: ' ' } })).status).toBe(400);
 		}
 		finally {

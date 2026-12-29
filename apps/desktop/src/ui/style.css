@@ -180,6 +180,13 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 td { padding: .55rem .8rem .55rem 0; border-top: 1px solid var(--line); vertical-align: top; }
 tr:first-child td { border: 0; }
 td:not(:first-child) { color: var(--soft); white-space: nowrap; }
+.parts td { vertical-align: middle; }
+.parts td:last-child { width: 1%; padding-right: 0; text-align: right; }
+.parts td > small { display: block; color: var(--soft); }
+.parts .wide { width: 45%; }
+.parts .wide input { width: 100%; }
+.parts input { color: var(--text); }
+.parts input[type=number] { width: 6.5rem; }
 
 /* 制作页：左边说话，右边看板子 */
 .studio { height: 100%; min-width: 0; display: grid; grid-template: 3.6rem minmax(0, 1fr) / minmax(19rem, 23.5rem) minmax(0, 1fr); background: var(--bg); overflow: hidden; }

@@ -194,22 +194,26 @@ export async function startConfigServer(options: ConfigServerOptions): Promise<C
 			return memoryView();
 		}
 		if (route === '/api/parts/search') {
+			const codes: string[] = Array.isArray(body?.codes) ? body.codes.filter((c: unknown) => typeof c === 'string' && /^C\d{1,12}$/i.test(c)).map((c: string) => c.toUpperCase()) : [];
+			if (codes.length > 100)
+				throw new HttpError(400, '一次最多查 100 种');
 			const keyword = typeof body?.keyword === 'string' ? body.keyword.trim() : '';
-			if (!keyword)
+			if (!keyword && !codes.length)
 				throw new HttpError(400, '先输入型号或立创编号');
 			if (keyword.length > 80)
 				throw new HttpError(400, '关键词太长');
 			const transport = (await networkFor(proxyFrom(body?.proxy))).transport();
 			const catalog = (options.catalog ?? defaultCatalog)((url, init) => transport(url, { method: 'POST', ...init }));
 			try {
-				const code = /^C\d+$/i.test(keyword) ? keyword.toUpperCase() : '';
-				const found: CatalogPart[] = code
-					? [...(await withTimeout(catalog.lookup([code]), options.timeout ?? 20_000)).values()]
+				if (!codes.length && /^C\d+$/i.test(keyword))
+					codes.push(keyword.toUpperCase());
+				const found: CatalogPart[] = codes.length
+					? [...(await withTimeout(catalog.lookup(codes), options.timeout ?? 20_000)).values()]
 					: await withTimeout(catalog.search?.(keyword) ?? Promise.resolve([]), options.timeout ?? 20_000);
 				return {
 					source: catalog.source,
 					hasStock: catalog.hasStock,
-					parts: found.slice(0, 25).map(p => ({ lcsc: p.lcsc, mpn: p.mpn, manufacturer: p.manufacturer, package: p.package, partClass: p.partClass, stock: p.stock, price: p.price })),
+					parts: found.slice(0, Math.max(25, codes.length)).map(p => ({ lcsc: p.lcsc, mpn: p.mpn, manufacturer: p.manufacturer, package: p.package, partClass: p.partClass, stock: p.stock, price: p.price })),
 				};
 			}
 			catch (error) {
