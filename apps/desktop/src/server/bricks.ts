@@ -1,7 +1,9 @@
 import type { Brick, BrickStanding } from '@jlc-magpie/bricks';
-import type { BrickShelf } from '../shared/types';
+import type { Community, CommunityIndex } from '@jlc-magpie/bricks/community';
+import type { BrickShelf, CommunityShelf } from '../shared/types';
 import { brickHash, builtinLibrary, screenBrick, standingOf, validateBrick } from '@jlc-magpie/bricks';
-import { readProofs, readUserBricks } from '@jlc-magpie/bricks/node';
+import { issuePage, openShelf, publicBrick, publishPage } from '@jlc-magpie/bricks/github';
+import { readProofs, readUserBricks, removeUserBrick, saveUserBrick } from '@jlc-magpie/bricks/node';
 import { openCommunity } from '@jlc-magpie/cli/src/community';
 import { readUserConfig, writeUserConfig } from '@jlc-magpie/cli/src/user-config';
 
@@ -14,51 +16,112 @@ async function mine(): Promise<Array<{ brick: Brick; standing: BrickStanding }>>
 	}));
 }
 
-/** 社区连不上不影响看自己的 */
 export async function brickShelf(): Promise<BrickShelf> {
-	const own = await mine();
+	return { mine: await mine() };
+}
+
+async function openAny(): Promise<{ community: Community; index: CommunityIndex; own: boolean } | undefined> {
+	const own = openCommunity();
+	if (own)
+		return { community: own, index: await own.index(), own: true };
+	const shelf = await openShelf();
+	return shelf && { ...shelf, own: false };
+}
+
+export async function communityShelf(): Promise<CommunityShelf> {
 	const url = readUserConfig().community;
 	try {
-		const community = openCommunity();
-		return { mine: own, ...url && { url }, ...community && { community: (await community.index()).bricks } };
+		const found = await openAny();
+		return { ...url && { url }, ...found && { bricks: found.index.bricks } };
 	}
 	catch (error) {
-		return { mine: own, ...url && { url }, trouble: error instanceof Error ? error.message : String(error) };
+		return { ...url && { url }, trouble: error instanceof Error ? error.message : String(error) };
 	}
 }
 
-function community() {
-	const found = openCommunity();
+async function reached() {
+	const found = await openAny();
 	if (!found)
-		throw new Error('还没填积木社区的网址，到设置里填');
+		throw new Error('积木社区还没开张');
 	return found;
 }
+
+async function own(id: string) {
+	const found = (await mine()).find(m => m.brick.id === id);
+	if (!found)
+		throw new Error('你的积木里没有这块');
+	return found;
+}
+
+const save = (brick: Brick) => saveUserBrick(brick.id, `${JSON.stringify(brick, null, '\t')}\n`);
 
 export async function installBrick(id: string): Promise<void> {
 	if ((await mine()).some(m => m.brick.id === id))
 		throw new Error('这块已经在你的积木里了');
-	await community().install(id);
+	await (await reached()).community.install(id);
 }
 
-export async function shareBrick(id: string, consent: boolean): Promise<{ state: string }> {
-	const found = (await mine()).find(m => m.brick.id === id);
-	if (!found)
-		throw new Error('你的积木里没有这块');
-	if (found.standing.level === 'draft')
-		throw new Error(`还差一步才能分享：${found.standing.next[0] ?? '先查完'}`);
-	const { refused } = screenBrick(found.brick);
+export async function importBrick(json: string): Promise<{ id: string }> {
+	let brick: Brick;
+	try {
+		brick = JSON.parse(json.replace(/^\uFEFF/, '')) as Brick;
+	}
+	catch {
+		throw new Error('这个文件不是积木');
+	}
+	const { refused } = screenBrick(brick);
+	if (refused.length)
+		throw new Error(`这个文件不能当积木用：${refused[0]}`);
+	if (builtinLibrary().get(brick.id))
+		throw new Error('灵鹊自带这块积木，不用再装');
+	if ((await mine()).some(m => m.brick.id === brick.id))
+		throw new Error('你已经有一块同名的，先去掉旧的再导入');
+	await save({ ...brick, status: 'draft' });
+	return { id: brick.id };
+}
+
+export async function editBrick(id: string, words: { name: string; summary: string; notes: string[] }): Promise<void> {
+	const { brick } = await own(id);
+	const put = (old: { zh: string; en: string } | undefined, zh: string) => (old?.zh === zh ? old : { zh, en: zh });
+	const { notes: _notes, ...rest } = brick;
+	const next: Brick = { ...rest, status: 'draft', name: put(brick.name, words.name.trim()), summary: put(brick.summary, words.summary.trim()), ...words.notes.length && { notes: words.notes.map((n, i) => put(brick.notes?.find(o => o.zh === n) ?? brick.notes?.[i], n)) } };
+	const { refused } = screenBrick(next);
+	if (refused.length)
+		throw new Error(`没存：${refused[0]}`);
+	await save(next);
+}
+
+export async function removeBrick(id: string): Promise<void> {
+	await own(id);
+	await removeUserBrick(id);
+}
+
+export async function publishBrick(id: string, consent: boolean): Promise<{ sent: true } | { json: string; url: string }> {
+	if (!consent)
+		throw new Error('要先同意公开这块电路');
+	const { brick, standing } = await own(id);
+	if (standing.level === 'draft')
+		throw new Error(`还差一步才能发布：${standing.next[0] ?? '先查完'}`);
+	const { refused } = screenBrick(brick);
 	if (refused.length)
 		throw new Error(`这块积木里有不能公开的内容：${refused[0]}`);
-	const { author: _author, ...anonymous } = found.brick;
-	return community().submit(anonymous, consent);
+	const server = openCommunity();
+	if (!server)
+		return publishPage(brick);
+	await server.submit(publicBrick(brick), consent);
+	return { sent: true };
 }
 
-export async function brickFailed(id: string, note: string): Promise<void> {
-	const c = community();
-	const entry = (await c.index()).bricks.find(b => b.id === id);
+/** 说没做成。开源仓库的返回要打开的网页 */
+export async function brickFailed(id: string, note: string): Promise<string | undefined> {
+	const { community, index, own: mineOwn } = await reached();
+	const entry = index.bricks.find(b => b.id === id);
 	if (!entry)
 		throw new Error('社区里没有这块积木');
-	await c.report({ id, version: entry.version, works: false, note });
+	if (!mineOwn)
+		return issuePage(entry, note);
+	await community.report({ id, version: entry.version, works: false, note });
+	return undefined;
 }
 
 export async function setCommunity(url: string): Promise<void> {

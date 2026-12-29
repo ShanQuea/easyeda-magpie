@@ -14,12 +14,14 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { ROLES } from '@jlc-magpie/agent';
 import { builtinLibrary } from '@jlc-magpie/bricks';
+import { COMMUNITY_REPO } from '@jlc-magpie/bricks/github';
+import { bricksFolder } from '@jlc-magpie/bricks/node';
 import { startConfigServer } from '@jlc-magpie/cli/src/config-server';
 import { detectEnvironment } from '@jlc-magpie/cli/src/detect';
 import { vendorOf } from '@jlc-magpie/cli/src/roles';
 import { EFFORTS, readUserConfig, resolveRole, setRoleModel, writeUserConfig } from '@jlc-magpie/cli/src/user-config';
 import { STEPS } from '../shared/types';
-import { brickFailed, brickShelf, installBrick, setCommunity, shareBrick } from './bricks';
+import { brickFailed, brickShelf, communityShelf, editBrick, importBrick, installBrick, publishBrick, removeBrick, setCommunity } from './bricks';
 import { channelViews, draftChannel, dropChannel, putChannel } from './channels';
 import { edaOpener, lcedaPath } from './hosts';
 import { tightSheet } from './sheet-svg';
@@ -99,6 +101,7 @@ function openOutside(target: string): void {
 const SITES: Record<string, string> = {
 	jlc: 'https://www.jlc.com/',
 	eda: 'https://pro.lceda.cn/download',
+	community: `https://github.com/${COMMUNITY_REPO}/tree/main/community`,
 	order: 'https://www.jlc.com/newOrder/#/pcb/pcbPlaceOrder',
 };
 
@@ -205,9 +208,24 @@ export async function startDesktopServer(options: DesktopServerOptions): Promise
 		cover: b => studio.shelf.cover(text(b.id, '作品', 60)),
 		brickSheet: b => ({ svg: brickSheet(text(b.id, '积木', 60)) }),
 		brickShelf: () => brickShelf(),
+		communityShelf: () => communityShelf(),
+		brickImport: b => told(importBrick(text(b.json, '积木文件', 512 << 10))),
+		brickEdit: b => told(editBrick(text(b.id, '积木', 80), { name: text(b.name, '名字', 80), summary: text(b.summary, '一句话说明', 320), notes: (Array.isArray(b.notes) ? b.notes : []).filter((n: unknown): n is string => typeof n === 'string' && !!n.trim()).map((n: string) => n.trim()) })),
+		brickRemove: b => told(removeBrick(text(b.id, '积木', 80))),
+		brickMake: b => studio.makeBrick(text(b.text, '这句话', 2000), typeof b.from === 'string' ? b.from : undefined),
+		brickCheck: b => studio.finishBrick(text(b.id, '积木', 80), text(b.name, '名字', 80)),
+		brickFolder: () => {
+			mkdirSync(bricksFolder(), { recursive: true });
+			openOutside(bricksFolder());
+		},
+		brickPublish: b => told(publishBrick(text(b.id, '积木', 80), b.consent === true)),
+		brickPage: async b => openOutside((await told(publishBrick(text(b.id, '积木', 80), true)) as { url: string }).url),
 		brickInstall: b => told(installBrick(text(b.id, '积木', 80))),
-		brickShare: b => told(shareBrick(text(b.id, '积木', 80), b.consent === true)),
-		brickFailed: b => told(brickFailed(text(b.id, '积木', 80), text(b.note, '哪里不行', 300))),
+		brickFailed: async (b) => {
+			const page = await told(brickFailed(text(b.id, '积木', 80), text(b.note, '哪里不行', 300)));
+			if (page)
+				openOutside(page);
+		},
 		community: b => told(setCommunity(typeof b.url === 'string' ? b.url.slice(0, 300) : '')),
 		open: b => studio.openWork(text(b.id, '作品', 60)),
 		openProject: b => later(studio.openProject(text(b.path, '路径', 1000))),

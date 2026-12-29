@@ -328,6 +328,33 @@ export class Studio {
 		throw new Error('这句话我还听不懂：没接 AI 的时候只认得爱心、生日、猫猫、星星、云朵、名字牌。可以点下面的样子，或者到设置里接上 AI');
 	}
 
+	async makeBrick(text: string, from?: string): Promise<void> {
+		this.needAi();
+		if (from)
+			await this.openWork(from);
+		else
+			await this.startBrick(`积木：${[...text.trim()].slice(0, 12).join('')}`, text);
+		void this.say(from ? `把这块板子里的一段电路存成积木，板子先别动：${text.trim()}` : `帮我做一块积木，只做积木，先不画板子：${text.trim()}`);
+	}
+
+	/** 把一块草稿积木查完，查完才能发布 */
+	async finishBrick(id: string, name: string): Promise<void> {
+		this.needAi();
+		await this.startBrick(`检查积木：${name}`, name);
+		void this.say(`把我的积木「${name}」（${id}）查完：先核对料号、引脚和手册，再用它画一块最小的测试板。`);
+	}
+
+	private needAi(): void {
+		if (!this.env.ai)
+			throw new Error('这一步要用 AI，先到左下角「AI」里接上一家');
+	}
+
+	private async startBrick(name: string, idea: string): Promise<void> {
+		await this.leave();
+		this.work = { ...this.shelf.create([...name].slice(0, 20).join('')), idea: idea.trim().slice(0, 200) };
+		this.persist();
+	}
+
 	async openWork(id: string): Promise<void> {
 		if (this.work?.id === id)
 			return;

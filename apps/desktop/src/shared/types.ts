@@ -194,10 +194,15 @@ export interface AppState {
 	chat: ChatState;
 }
 
-/** 积木页：自己的、社区的 */
+/** 积木页：自己的 */
 export interface BrickShelf {
 	mine: Array<{ brick: Brick; standing: BrickStanding }>;
-	community?: CommunityEntry[];
+}
+
+/** 社区。bricks 没有就是还没开张 */
+export interface CommunityShelf {
+	bricks?: CommunityEntry[];
+	/** 设置里自己填的社区网址 */
 	url?: string;
 	/** 社区连不上的原因 */
 	trouble?: string;

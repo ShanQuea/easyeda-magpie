@@ -167,6 +167,13 @@ summary { padding: .15rem 0; color: var(--soft); }
 .source h2 { font-size: .88rem; font-weight: 400; color: var(--soft); padding: 0 .65rem .3rem; }
 .source h2:not(:first-child) { padding-top: 1.3rem; }
 .source button { display: block; width: 100%; text-align: left; padding: .42rem .65rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source .add { display: flex; align-items: center; gap: .45rem; color: var(--soft); }
+.source .add .icon { width: 1.05rem; height: 1.05rem; }
+.source .quiet { color: var(--soft); }
+.stack { display: flex; flex-direction: column; gap: .7rem; align-items: flex-start; }
+.stack label { width: 100%; display: grid; gap: .3rem; }
+textarea.code { font: .82rem/1.5 ui-monospace, Consolas, monospace; }
+.detail .line select { width: 14rem; flex: none; }
 .source button:hover { background: var(--fill); }
 .source [aria-current] { background: var(--pick) !important; font-weight: 600; }
 .detail { overflow-y: auto; padding: 2.6rem 2.8rem 3rem; display: flex; flex-direction: column; gap: .8rem; }
