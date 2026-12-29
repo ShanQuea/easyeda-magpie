@@ -1,0 +1,20 @@
+{
+	"name": "@jlc-magpie/router",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./post": "./src/post.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {
+		"@jlc-magpie/core": "*",
+		"@jlc-magpie/model": "*",
+		"@tscircuit/capacity-autorouter": "0.0.1128"
+	}
+}

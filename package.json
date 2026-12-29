@@ -1,0 +1,33 @@
+{
+	"name": "easyeda-magpie",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"description": "灵鹊桌面端：说一句话，AI 在嘉立创EDA 里把板子画出来。",
+	"author": "ShanQuea",
+	"license": "MIT",
+	"homepage": "https://github.com/ShanQuea/easyeda-magpie",
+	"engines": {
+		"node": ">=20.17.0"
+	},
+	"workspaces": [
+		"packages/*",
+		"apps/*"
+	],
+	"scripts": {
+		"dev": "npm run dev -w @jlc-magpie/desktop",
+		"build": "npm run build -w @jlc-magpie/desktop",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit -p . && npm run typecheck --workspaces --if-present",
+		"lint": "eslint"
+	},
+	"devDependencies": {
+		"@antfu/eslint-config": "^5.4.1",
+		"@types/node": "^22.10.0",
+		"eslint": "^9.37.0",
+		"fake-indexeddb": "^6.2.8",
+		"tsx": "^4.19.2",
+		"typescript": "^5.7.3",
+		"vitest": "^3.2.4"
+	}
+}

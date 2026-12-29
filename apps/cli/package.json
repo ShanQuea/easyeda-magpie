@@ -1,0 +1,29 @@
+{
+	"name": "@jlc-magpie/cli",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"scripts": {
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {
+		"@jlc-magpie/agent": "*",
+		"@jlc-magpie/catalog": "*",
+		"@jlc-magpie/core": "*",
+		"@jlc-magpie/model": "*",
+		"@jlc-magpie/router": "*",
+		"@jlc-magpie/sim": "*",
+		"esbuild": "^0.25.0",
+		"pdfjs-dist": "^5.4.624",
+		"string-width": "^8.3.0",
+		"undici": "~7.30.5",
+		"ws": "^8.18.0"
+	},
+	"optionalDependencies": {
+		"@resvg/resvg-js": "^2.6.2"
+	},
+	"devDependencies": {
+		"@types/ws": "^8.5.13"
+	}
+}

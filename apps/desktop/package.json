@@ -1,0 +1,25 @@
+{
+	"name": "@jlc-magpie/desktop",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"scripts": {
+		"dev": "tsx src/server/main.ts --open",
+		"typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.ui.json",
+		"build": "tsx build/build.ts"
+	},
+	"dependencies": {
+		"@jlc-magpie/agent": "*",
+		"@jlc-magpie/bricks": "*",
+		"@jlc-magpie/catalog": "*",
+		"@jlc-magpie/cli": "*",
+		"@jlc-magpie/core": "*",
+		"@jlc-magpie/model": "*",
+		"@jlc-magpie/sim": "*"
+	},
+	"devDependencies": {
+		"@fontsource-variable/noto-sans-sc": "^6.0.0",
+		"esbuild": "^0.25.0"
+	}
+}

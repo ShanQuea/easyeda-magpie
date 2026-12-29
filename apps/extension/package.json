@@ -1,0 +1,23 @@
+{
+	"name": "@jlc-magpie/extension",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"scripts": {
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {
+		"@jlc-magpie/agent": "*",
+		"@jlc-magpie/core": "*",
+		"@jlc-magpie/model": "*",
+		"@jlc-magpie/source": "*",
+		"@micropython/micropython-webassembly-pyscript": "1.29.0-6",
+		"pdfjs-dist": "^5.4.624"
+	},
+	"devDependencies": {
+		"@jlceda/pro-api-types": "^0.4.26",
+		"esbuild": "^0.25.0",
+		"jszip": "^3.10.1"
+	}
+}

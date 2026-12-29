@@ -1,0 +1,17 @@
+{
+	"name": "@jlc-magpie/bricks",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts",
+		"./node": "./src/node.ts",
+		"./community": "./src/community.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {}
+}

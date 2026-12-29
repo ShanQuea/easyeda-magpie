@@ -1,0 +1,25 @@
+{
+	"name": "@jlc-magpie/agent",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {
+		"@jlc-magpie/bricks": "*",
+		"@jlc-magpie/catalog": "*",
+		"@jlc-magpie/core": "*",
+		"@jlc-magpie/model": "*",
+		"@jlc-magpie/router": "*",
+		"@jlc-magpie/sim": "*",
+		"@jlc-magpie/source": "*",
+		"fast-png": "8.0.0",
+		"jpeg-js": "0.4.4"
+	}
+}

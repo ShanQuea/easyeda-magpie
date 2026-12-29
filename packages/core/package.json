@@ -1,0 +1,17 @@
+{
+	"name": "@jlc-magpie/core",
+	"type": "module",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {
+		"@jlc-magpie/model": "*"
+	}
+}

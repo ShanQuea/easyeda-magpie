@@ -1,0 +1,16 @@
+{
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": {
+		"types": [
+			"node"
+		]
+	},
+	"include": [
+		"vitest.config.ts",
+		"eslint.config.mjs",
+		"tools/**/*",
+		"packages/agent/test/**/*",
+		"packages/bricks/test/**/*",
+		"packages/sim/test/**/*"
+	]
+}
