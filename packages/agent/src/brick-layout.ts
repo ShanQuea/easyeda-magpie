@@ -792,10 +792,10 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 			huddle(id);
 			continue;
 		}
-		const avoid = requests.filter(r => away?.includes(roles.get(instanceOf.get(r.ref)?.id ?? '')?.category as BrickCategory) && sizeOf(r.ref) > 2);
+		const avoid = requests.filter(r => away?.includes(roles.get(instanceOf.get(r.ref)?.id ?? '')?.category as BrickCategory) && sizeOf(r.ref) > 2).map(r => ({ r, box: shift(shapeOf(r.ref, r.angle ?? 0).extent, r.x, r.y) }));
 		settle(ref, 0.8, (x, y, s, angle) => {
-			const d = avoid.length ? Math.min(...avoid.map(r => Math.hypot(x - r.x, y - r.y))) : Infinity;
-			return wire(x, y, s, angle) * 0.4 + Math.max(0, 14 - d) * 6 + (wish?.(x, y, s, angle) ?? 0) + Math.min(x, y, W - x, H - y) * 0.3;
+			const close = Math.max(0, ...avoid.map(({ r, box }) => Math.max(14 - Math.hypot(x - r.x, y - r.y), 9 - Math.hypot(Math.max(0, box[0] - x, x - box[2]), Math.max(0, box[1] - y, y - box[3])))));
+			return wire(x, y, s, angle) * 0.4 + close * 6 + (wish?.(x, y, s, angle) ?? 0) + Math.min(x, y, W - x, H - y) * 0.3;
 		}, uncovered(ref));
 	}
 

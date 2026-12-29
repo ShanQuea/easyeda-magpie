@@ -58,6 +58,17 @@ function clashes(board: Board): string[] {
 }
 
 describe('积木板摆件', () => {
+	it('温湿度探头第一次摆就离稳压芯片、主控远远的；积木里写着也要躲开灯', () => {
+		expect(library.get('sensor.aht20')!.place!.away).toEqual(['power', 'mcu', 'light']);
+		const warm = draw([...base, { id: 'aht', brick: 'sensor.aht20' }]);
+		const layout = layoutBricks(warm.board, warm.parts, warm.roles, outlineOf(60, 48), options);
+		const boxes = new Map(boardWith(warm.board, layout, outlineOf(60, 48)).components.map(c => [c.ref, bodyOf(c)]));
+		const probe = boxes.get('aht_U1')!;
+		const gap = (box: readonly number[]) => Math.hypot(Math.max(0, box[0]! - probe[2], probe[0] - box[2]!), Math.max(0, box[1]! - probe[3], probe[1] - box[3]!));
+		expect(gap(boxes.get('mcu_U1')!)).toBeGreaterThan(5);
+		expect(gap(boxes.get('ldo_U1')!)).toBeGreaterThan(5);
+	});
+
 	it('初稿：都摆下、不相压，插座朝板外', () => {
 		expect(first.unplaced).toEqual([]);
 		expect(first.title).toBeDefined();

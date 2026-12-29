@@ -81,11 +81,11 @@
 			}
 		}
 	},
-	"place": { "away": ["power", "mcu"] },
+	"place": { "away": ["power", "mcu", "light"] },
 	"notes": [
 		{
-			"zh": "远离稳压芯片和主控这些发热的件，旁边开槽隔热更准",
-			"en": "Keep it away from the regulator and MCU; a slot around it improves accuracy"
+			"zh": "远离稳压芯片、主控和灯这些发热的件，旁边开槽隔热更准",
+			"en": "Keep it away from the regulator, MCU and LEDs; a slot around it improves accuracy"
 		},
 		{
 			"zh": "料号、库存和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-15），尚未打样实测",
