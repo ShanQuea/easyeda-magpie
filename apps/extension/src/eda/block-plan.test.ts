@@ -322,6 +322,15 @@ describe('真实器件', () => {
 		const top = p.labels.find(l => l.net.endsWith('SER_RX') && l.direction === 90)!;
 		expect(p.bounds[3]).toBeGreaterThan(top.at[1] + top.net.length * 4);
 	});
+
+	it('stm32F103 主控：晶振的线走不通改挂标签，字不叠在电容上', () => {
+		const input = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures/stm32f103.json'), 'utf8')) as { parts: PlanPart[]; interfaces: string[] };
+		const p = plan(input.parts, { interfaces: input.interfaces });
+		const nets = input.parts.map(q => q.nets);
+		expect(conflicts(p, nets)).toEqual([]);
+		expect(loose(p, nets)).toEqual([]);
+		expect(crowding(p)).toEqual([]);
+	});
 });
 
 describe('四段线汇成一点', () => {

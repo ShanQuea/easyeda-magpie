@@ -15,9 +15,10 @@ import { readProofs, readUserBricks, saveProof, saveUserBrick } from '@jlc-magpi
 import { anyCommunity } from '../community';
 import { SharedGuidance } from './guidance-sync';
 import { EditorLink, LinkTimeout } from './link';
+import { openWhenReady } from './open-ready';
 import { route } from './route';
 import { RUNTIME_GLOBAL } from './runtime';
-import { compileArduino, playTest, saveSimulation, shareSimulation, simRuntime } from './sim-page';
+import { burn, burners, compileProgram, installBuildTools, playTest, saveSimulation, shareSimulation, simRuntime } from './sim-page';
 import { tidyPages } from './tidy-pages';
 
 export const CALLER = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
@@ -58,11 +59,13 @@ export interface CliHostOptions {
 }
 
 const TIMEOUT: Partial<Record<string, number>> = { 'readRules': 60_000, 'writeRules': 60_000, 'replacePart': 60_000, 'renameNet': 60_000, 'connectPin': 60_000, 'placePart': 60_000, 'moveParts': 60_000, 'drawRouting': 5 * 60_000, 'updatePcb': 3 * 60_000, 'drawOutline': 60_000, 'runDrc': 6 * 60_000, 'runSchematicDrc': 3 * 60_000, 'deleteParts': 3 * 60_000, 'addKeepout': 2 * 60_000, 'deleteCopper': 2 * 60_000, 'export3d': 4 * 60_000, 'pourNet': 3 * 60_000, 'pourRegion': 3 * 60_000, 'patchTrack': 3 * 60_000, 'deleteTracks': 3 * 60_000, 'renamePage': 60_000, 'moveLabels': 2 * 60_000, 'partPins': 30_000, 'drawBlock': 5 * 60_000, 'cli.drawLive': 6 * 60_000, 'disconnectPin': 60_000, 'movePart': 2 * 60_000, 'renamePart': 60_000, 'setSheetSize': 60_000, 'readProject': 2 * 60_000, 'readNetlist': 60_000, 'cli.openBoard': 2 * 60_000, 'cli.save': 2 * 60_000, 'cli.boards': 60_000, 'cli.createBoard': 60_000, 'cli.sheets': 2 * 60_000, 'manufacturingFiles': 5 * 60_000, 'readBoardNetlist': 2 * 60_000, 'listBoards': 60_000 };
+/** 连着这么多次没回话，就当编辑器卡死了 */
+const SILENT_LIMIT = 2;
 const SPAWN_GRACE = 20_000;
 const BATCH = new Set(['searchParts', 'partPins']);
 const BATCH_MAX = 20;
 /** 命令行这边处理、不发给编辑器的方法 */
-const LOCAL = new Set<keyof DesignHost>(['supports', 'route', 'rasterize', 'confirm', 'ask', 'extractDatasheet', 'readGuidanceMemory', 'writeGuidanceMemory', 'saveFiles', 'readImage', 'simRuntime', 'playTest', 'showSimulation', 'sharePage', 'compileArduino', 'userBricks', 'saveBrick', 'brickProofs', 'saveProof', 'community']);
+const LOCAL = new Set<keyof DesignHost>(['supports', 'route', 'rasterize', 'confirm', 'ask', 'extractDatasheet', 'readGuidanceMemory', 'writeGuidanceMemory', 'saveFiles', 'readImage', 'simRuntime', 'playTest', 'showSimulation', 'sharePage', 'compileProgram', 'installBuildTools', 'burners', 'burn', 'userBricks', 'saveBrick', 'brickProofs', 'saveProof', 'community']);
 
 function loadRasterizer(): DesignHost['rasterize'] {
 	try {
@@ -147,6 +150,10 @@ export class CliHost implements DesignHost {
 	/** 排在队尾、还没发出去的一批查询 */
 	private batch?: Waiting[];
 	private closed = false;
+	private silent = 0;
+	private reviving = false;
+	/** 正在干活的板子，重开以后要切回来 */
+	private board?: string;
 	private link?: EditorLink | false;
 	private readonly exec: Exec;
 	extractDatasheet?: DesignHost['extractDatasheet'];
@@ -157,7 +164,7 @@ export class CliHost implements DesignHost {
 	/** 自己打开的那个工程文件 */
 	private project?: string;
 
-	private constructor(readonly session: string, readonly owned: boolean, private options: CliHostOptions) {
+	private constructor(public session: string, readonly owned: boolean, private options: CliHostOptions) {
 		this.confirm = options.confirm;
 		this.ask = options.ask;
 		this.exec = options.exec ?? spawnExec(options.executable ?? 'lceda-pro');
@@ -256,6 +263,50 @@ export class CliHost implements DesignHost {
 	private async invoke<T>(method: string, params: unknown[], timeout: number): Promise<T> {
 		if (this.closed)
 			throw new EdaCliError('The EasyEDA session is closed');
+		try {
+			const out = await this.send<T>(method, params, timeout);
+			this.silent = 0;
+			return out;
+		}
+		catch (error) {
+			if ((error as EdaCliError).code !== 'REQUEST_TIMEOUT') {
+				this.silent = 0;
+				throw error;
+			}
+			if (this.reviving || !this.owned || !this.project || ++this.silent < SILENT_LIMIT)
+				throw error;
+			const back = await this.revive().then(() => true, (e: Error) => {
+				this.options.log?.(`reopen: ${e.message}`);
+				return false;
+			});
+			throw back
+				? new EdaCliError(`${(error as Error).message}. 编辑器没反应了，已经从上次存盘的地方重新打开；最后几步改动可能没存上，先重新读一遍图再接着做 / The editor had stopped responding and was reopened from its last save. The latest edits may be missing: read the design again before going on, then redo what is missing`, 'REOPENED')
+				: error;
+		}
+	}
+
+	private async revive(): Promise<void> {
+		this.reviving = true;
+		try {
+			if (this.link)
+				this.link.close();
+			this.link = undefined;
+			this.installed = false;
+			await run(this.exec, ['session', 'close', '--session', this.session, '--destroy'], undefined, 60_000).catch(() => {});
+			tidyPages(this.project!);
+			const opened = await run<{ sessionId: string }>(this.exec, ['open', '--path', this.project!, '--headless'], undefined, 3 * 60_000);
+			if (!opened?.sessionId)
+				throw new EdaCliError('EasyEDA did not return a session ID');
+			this.session = opened.sessionId;
+			this.silent = 0;
+			await openWhenReady(() => this.invoke('cli.openBoard', [this.board], TIMEOUT['cli.openBoard']!));
+		}
+		finally {
+			this.reviving = false;
+		}
+	}
+
+	private async send<T>(method: string, params: unknown[], timeout: number): Promise<T> {
 		const direct = await this.direct(method, params, timeout);
 		if (direct)
 			return this.unpack<T>(direct);
@@ -343,6 +394,7 @@ export class CliHost implements DesignHost {
 	currentBoard = () => this.call<CliBoard | undefined>('cli.currentBoard', [], 60_000);
 	openBoard = async (name?: string) => {
 		const board = await this.call<CliBoard>('cli.openBoard', [name]);
+		this.board = board?.pcb ?? board?.board ?? name;
 		this.methods ??= new Set(await this.call<string[]>('cli.supports', []));
 		void this.guidance?.connect();
 		return board;
@@ -415,7 +467,10 @@ export class CliHost implements DesignHost {
 	};
 
 	simRuntime = simRuntime;
-	compileArduino = compileArduino;
+	compileProgram = compileProgram;
+	installBuildTools = installBuildTools;
+	burners = burners;
+	burn = burn;
 	playTest = playTest;
 	userBricks: NonNullable<DesignHost['userBricks']> = () => readUserBricks();
 	saveBrick: NonNullable<DesignHost['saveBrick']> = (id, json) => saveUserBrick(id, json);

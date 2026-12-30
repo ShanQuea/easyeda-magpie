@@ -40,7 +40,8 @@ export class FakeHost implements DesignHost {
 	placeImage?: DesignHost['placeImage'];
 	deleteImages?: DesignHost['deleteImages'];
 	listImages?: DesignHost['listImages'];
-	compileArduino?: DesignHost['compileArduino'];
+	compileProgram?: DesignHost['compileProgram'];
+	installBuildTools?: DesignHost['installBuildTools'];
 	userBricks?: DesignHost['userBricks'];
 	saveBrick?: DesignHost['saveBrick'];
 	placed: Record<string, { x: number; y: number; rotation: number; side?: 'top' | 'bottom' }> = {};

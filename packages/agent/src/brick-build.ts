@@ -12,7 +12,7 @@ import { routingPlan } from '@jlc-magpie/core';
 import { blockersOf, boardWith, carryOver, coolingVias, copperScore, costOf, describePlaces, FEW_LEFT, HOT_AMPS, isEarth, keepCopper, layerRules, leadOf, placedNow, raceTrials, routesClean, trialRoute } from './board-trial';
 import { estimateSize, growLayout, layoutChoices, rolesOf, SPOTS } from './brick-layout';
 import { libraryOf } from './brick-library';
-import { adoptDrawn, brickRefs, brickTools, compareCircuit, designSchema, forgetBrick, lang, matchBrickRefs, parseDesign, settleKnown } from './brick-tools';
+import { adoptDrawn, brickRefs, brickTools, checkLinks, compareCircuit, designSchema, forgetBrick, lang, matchBrickRefs, parseDesign, settleKnown } from './brick-tools';
 import { proveOnBoard } from './brick-vet';
 import { applyPlacement, layoutTools } from './layout-tools';
 import { WithImages } from './llm';
@@ -472,8 +472,10 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 	await step('pcb', async () => {
 		await must(ctx, 'pcb', 'update_pcb');
 		await workspace.refresh();
-		if (!spec.sheet)
+		if (!spec.sheet) {
 			await adoptDrawn(ctx, spec.design);
+			warnings.push(...(await checkLinks(ctx, spec.design)).map(text => `circuit: ${text}. Fix the wires with connect_pin / disconnect_pin and update the PCB`));
+		}
 		await setLayers(ctx, spec.layers!);
 	});
 	planCurrents(ctx, plan.currents, !!spec.sheet);
@@ -810,7 +812,8 @@ export async function makeBoard(ctx: ToolContext, input: Record<string, unknown>
 		redrawn: built.redrawn,
 		...built.kept && { kept: 'parts that were not in the way stayed where they were' },
 		layout: workspace.snapshot?.board && describePlaces(workspace.snapshot.board, partsOnBoard(ctx, roles, spec), roles, nameOf, built.reserved),
-		wires: built.route,
+		// 没过检查的要说清楚是哪根没通
+		wires: built.clean || !workspace.snapshot?.board ? built.route : { ...built.route, open: openNets(await workspace.analysis(), workspace.snapshot.board) },
 		...!built.clean && { drc: drc?.categories.map(c => ({ name: c.name, count: c.count, samples: c.samples.slice(0, 3) })) },
 		...built.warnings.length && { warnings: built.warnings },
 		...worries.length && { review: worries },

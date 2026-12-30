@@ -245,6 +245,39 @@ export function splitCrosses(lines: Array<[Point, Point]>): Array<Array<[Point, 
 }
 
 export function planBlock(input: PlanInput): BlockPlan {
+	const first = planOnce(input);
+	const messy = messyLabels(first);
+	if (!messy.size)
+		return first;
+	const near = new Set([...messy, ...crowdedNets(first, input)]);
+	const nets = input.parts.map(p => p.nets);
+	const sound = (plan: BlockPlan) => !conflicts(plan, nets).length && !loose(plan, nets).length;
+	let best = first;
+	for (let tags = messy, round = 0; round < 3; round++) {
+		const next = planOnce(input, tags);
+		// 字再清楚，线碰了、脚悬空了都不能要
+		if (crowding(next).length < crowding(best).length && sound(next))
+			best = next;
+		if (!crowding(best).length)
+			break;
+		tags = round ? new Set([...near, ...messyLabels(best)]) : near;
+	}
+	return best;
+}
+
+/** 字压到别处的信号标签 */
+function messyLabels(plan: BlockPlan): Set<string> {
+	const said = crowding(plan);
+	return new Set(plan.labels.map(l => l.net).filter(net => said.some(line => line.includes(`标签 ${net} `) || line.includes(`标签 ${net} 叠`))));
+}
+
+/** 被标签压着的两脚件自己接的信号 */
+function crowdedNets(plan: BlockPlan, { parts, railOf }: PlanInput): string[] {
+	const under = crowding(plan).flatMap(line => /压在器件 (\d+)/.exec(line)?.[1] ?? []).map(Number);
+	return under.map(k => Object.values(parts[k]!.nets)).filter(nets => nets.length <= 2).flat().filter(net => !railOf(net));
+}
+
+function planOnce(input: PlanInput, tagged: Set<string> = new Set()): BlockPlan {
 	const { parts } = input;
 	const horizontal = input.layout === 'horizontal';
 	const warnings: string[] = [];
@@ -255,10 +288,10 @@ export function planBlock(input: PlanInput): BlockPlan {
 			throw new Error(`parts[${i}] 没有量到形状`);
 	}
 	const firstPose = (i: number) => parts[i]!.poses[rotationsOf(i)[0]!]!;
-	const kindOf = (net: string | undefined) => net ? input.railOf(net) : undefined;
+	const kindOf = (net: string | undefined): FlagKind | 'label' | undefined => !net ? undefined : input.railOf(net) ?? (tagged.has(net) ? 'label' : undefined);
 	const grounded = (net: string) => {
 		const k = kindOf(net);
-		return !!k && k !== 'Power';
+		return !!k && k !== 'Power' && k !== 'label';
 	};
 	const anchor = parts.map((p, i) => !!p.row || !!p.connector || Object.keys(p.nets).length > 2 || firstPose(i).pins.length !== 2);
 	const anchors = [...parts.keys()].filter(i => anchor[i]);
@@ -496,7 +529,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 		const r = norm(rotation);
 		if (k === 'Power')
 			return r === 90 ? 0 : r === 270 ? 60 : 25;
-		if (k)
+		if (k && k !== 'label')
 			return r === 270 ? 0 : r === 90 ? 60 : 25;
 		return r % 180 === 0 ? 0 : 10;
 	};
@@ -1066,7 +1099,7 @@ export function planBlock(input: PlanInput): BlockPlan {
 				rest = rest.filter(p => p !== piece);
 				const path = search(id, piece, tree, treePins);
 				const net = netOf.get(id)!;
-				const marked = kindOf(net) ? flags.some(f => f.net === net) : labels.some(l => l.net === net);
+				const marked = input.railOf(net) ? flags.some(f => f.net === net) : labels.some(l => l.net === net);
 				if (!path) {
 					fallback(id, piece, relabelled.has(id));
 					// 主干那头也要挂，只挂一头等于没接

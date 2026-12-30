@@ -243,6 +243,40 @@ describe('写回 PCB 和运行 DRC', () => {
 		}
 	});
 
+	it('零件都到齐了、嘉立创却一直不回话：不干等；还有该删的旧件就接着等', async () => {
+		vi.useFakeTimers();
+		try {
+			let active = 'sch-page';
+			let old = true;
+			const part = (ref: string) => ({ getState_Designator: () => ref, getState_Footprint: () => ({ uuid: 'fp' }), getState_Pads: () => [{ padNumber: '1', net: 'GND' }] });
+			vi.stubGlobal('eda', {
+				dmt_Pcb: { getCurrentPcbInfo: async () => active === 'pcb' ? { uuid: 'pcb' } : undefined },
+				dmt_Schematic: { getCurrentSchematicInfo: async () => ({ uuid: 'sch', parentBoardName: 'board' }), getCurrentSchematicPageInfo: async () => ({ uuid: active }) },
+				dmt_Board: { getAllBoardsInfo: async () => [{ name: 'board', pcb: { uuid: 'pcb' } }] },
+				dmt_SelectControl: { getCurrentDocumentInfo: async () => ({ uuid: active }) },
+				dmt_EditorControl: { openDocument: async (uuid: string) => { active = uuid; } },
+				sch_Netlist: { getNetlist: async () => JSON.stringify({ components: { u: { props: { 'Designator': 'U1', 'Convert to PCB': 'yes', 'Footprint': 'fp' }, pinInfoMap: { 1: { net: 'GND' } } } } }) },
+				sys_FileManager: { getDocumentSource: async () => 'same' },
+				pcb_Document: { importChanges: () => new Promise(() => {}) },
+				pcb_PrimitiveComponent: { getAll: async () => [part('U1'), ...old ? [part('R9')] : []] },
+			});
+			let done = false;
+			const result = updatePcb().then((r) => {
+				done = true;
+				return r;
+			});
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(done).toBe(false);
+			old = false;
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(done).toBe(true);
+			await expect(result).resolves.toEqual({ parts: 1 });
+		}
+		finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('恢复旧的飞线开关，在线写铜和重铺，检查前刷新', async () => {
 		const calls: string[] = [];
 		let ratlines = 'inactive';

@@ -26,7 +26,7 @@ const noDatasheet: Plugin = {
 };
 
 const SIM_STUB = `const off = () => { throw new Error('The simulation page is built on the CLI side'); };
-export const buildSimPage = off, findWiring = off, layoutSimBoard = off, packScene = off, simRuntime = off, showSimulation = off;`;
+export const buildSimPage = off, isMcu32 = off, findWiring = off, layoutSimBoard = off, packScene = off, simRuntime = off, showSimulation = off;`;
 
 const noSimulation: Plugin = {
 	name: 'magpie-no-simulation',

@@ -127,7 +127,7 @@ export const communityTools: Tool[] = [
 			if (!await ctx.workspace.host.confirm([
 				zh ? `把积木「${brick.name.zh}」公开到社区，按 CC BY-SA 4.0 给所有人用` : `Publish the brick "${brick.name.en}" to the community under CC BY-SA 4.0`,
 				zh ? '发出去的是电路、零件编号、说明；不带你的名字和邮箱' : 'The circuit, part numbers and notes are sent; no name or e-mail',
-			], { sensitive: true })) {
+			], { sensitive: true, always: true })) {
 				return { shared: false, reason: 'User declined' };
 			}
 			const { author: _author, ...anonymous } = brick;
@@ -187,7 +187,7 @@ export const communityTools: Tool[] = [
 				zh ? `告诉社区：「${brick?.name.zh ?? id}」${works ? '做成了' : '没做成'}` : `Report to the community: ${id} ${works ? 'works' : 'does not work'}`,
 				...note ? [note] : [],
 				...picture ? [zh ? '会公开这张照片（已去掉拍摄地点）' : 'The photo becomes public, without its location'] : [],
-			], { sensitive: true })) {
+			], { sensitive: true, always: true })) {
 				return { sent: false, reason: 'User declined' };
 			}
 			const { state } = await community.report({ id, version, works, ...typeof input.receipt === 'string' && { receipt: input.receipt }, ...picture && { photo: shrinkPhoto(picture) }, ...note && { note } });
@@ -241,7 +241,7 @@ export const communityTools: Tool[] = [
 			const said: Record<string, [string, string]> = { list: ['上架', 'List'], reject: ['不收', 'Reject'], approve: ['认可这份实板报告', 'Approve this build'], deny: ['不认这份实板报告', 'Deny this build'] };
 			if (!said[action])
 				throw new Error('action takes waiting, vet, list, reject, approve, deny');
-			if (!await host.confirm([`${said[action][zh ? 0 : 1]}: ${id} ${version}`, ...typeof input.reason === 'string' ? [input.reason] : []], { sensitive: true }))
+			if (!await host.confirm([`${said[action][zh ? 0 : 1]}: ${id} ${version}`, ...typeof input.reason === 'string' ? [input.reason] : []], { sensitive: true, always: true }))
 				return { done: false, reason: 'User declined' };
 			if (action === 'list' || action === 'reject')
 				return { done: true, ...await community.judge({ id, version, list: action === 'list', ...typeof input.reason === 'string' && { reason: input.reason } }) };

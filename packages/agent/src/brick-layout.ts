@@ -89,6 +89,8 @@ const LANE = 2.5;
 const HALO = 2.2;
 const FINE_PITCH = 0.65;
 const POLISH_STEPS = 240000;
+const BIG_CAP = 25;
+
 const CROWDED = 60;
 const DETOUR = 12;
 /** 大电流离磁传感器至少这么远（mm） */
@@ -453,17 +455,22 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 			return sum;
 		};
 	};
-	const settle = (ref: string | undefined, own = gap, cost?: Cost, fits?: (x: number, y: number, angle: number) => boolean, angles = TURNS, mustFit = false) => {
+	const uncovered = (ref: string) => !covers.length ? undefined : (x: number, y: number, angle: number) => !covers.some(c => hits(shift(shapeOf(ref, angle).extent, x, y), c));
+	const tall = (ref: string) => {
+		const key = instanceOf.get(ref)?.key ?? '';
+		return /^K\d/.test(key) || (/^C\d/.test(key) && sizeOf(ref) > BIG_CAP);
+	};
+	const settle = (ref: string | undefined, own = gap, cost?: Cost, wanted?: (x: number, y: number, angle: number) => boolean, angles = TURNS, mustFit = false) => {
 		if (!ref || !byRef.has(ref) || done.has(ref) || unplaced.includes(ref))
 			return undefined;
-		const found = seek(ref, cost ?? wireCost(ref), own, angles, fits) ?? (fits && !mustFit ? seek(ref, cost ?? wireCost(ref), own, angles) : undefined);
+		const fits = wanted ?? (tall(ref) ? uncovered(ref) : undefined);
+		const found = seek(ref, cost ?? wireCost(ref), own, angles, fits) ?? (fits && !mustFit && !(within && tall(ref)) ? seek(ref, cost ?? wireCost(ref), own, angles) : undefined);
 		if (found)
 			put(found.request, found.shape, own);
 		else
 			unplaced.push(ref);
 		return found;
 	};
-	const uncovered = (ref: string) => !covers.length ? undefined : (x: number, y: number, angle: number) => !covers.some(c => hits(shift(shapeOf(ref, angle).extent, x, y), c));
 
 	const coverAt = (cover: NonNullable<PlaceHint['cover']>, x: number, y: number): Box => [x - cover.width / 2, y + cover.above - cover.height, x + cover.width / 2, y + cover.above];
 	/** 天线前面到板边这一块 */
@@ -504,7 +511,7 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 			clearAntenna(ref);
 	};
 	const plugs = [...bricks.keys()].flatMap(id => partsOf(id)
-		.filter(p => /^J\d/.test(p.key) && hints.get(id)!.edge?.[p.key] !== 'near' && (hints.get(id)!.edge?.[p.key] === 'plug' || facing(byRef.get(p.ref)!)))
+		.filter(p => /^J\d/.test(p.key) && hints.get(id)!.cover?.part !== p.key && hints.get(id)!.edge?.[p.key] !== 'near' && (hints.get(id)!.edge?.[p.key] === 'plug' || facing(byRef.get(p.ref)!)))
 		.map(p => ({ id, ref: p.ref })));
 	const isPlug = (ref: string) => plugs.some(p => p.ref === ref);
 	const blockedPlug = (box: Box) => taken.some(t => hits(grow(box, Math.max(0.9, t.gap)), t.box));
@@ -807,7 +814,7 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 		const cost: Cost = options.antenna
 			? (x, y, _s, angle) => {
 					const z = zone(ref, x, y, angle);
-					return home(x, y, _s, angle) * (z ? 0.35 : 1) + (z ? Math.min(12, z.gapToEdge) * 1.5 + taken.filter(t => hits(t.box, z.box)).length * 8 : 0);
+					return home(x, y, _s, angle) * (z ? 0.35 : 1) + (z ? Math.min(12, z.gapToEdge) * 1.5 + [...taken.map(t => t.box), ...covers].filter(b => hits(b, z.box)).length * 8 : 0);
 				}
 			: home;
 		const bare = crowded && isBareChip(byRef.get(ref)!);
@@ -841,6 +848,8 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 				const b = shift(s.extent, x, y);
 				return Math.min(b[0], b[1], W - b[2], H - b[3]) * 4 + wire(x, y, s, angle) * 0.3 + (wish?.(x, y, s, angle) ?? 0) * 2;
 			}, uncovered(p.ref));
+			for (const c of partsOf(id).filter(q => /^C\d/.test(q.key) && !done.has(q.ref) && sizeOf(q.ref) > BIG_CAP))
+				settle(c.ref);
 		}
 	}
 
@@ -981,7 +990,7 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 				gap: taken[seat.get(r.ref)!]!.gap,
 				core: taken[seat.get(r.ref)!]!.core !== undefined,
 				group: unit === undefined ? id : `${id} ${unit}`,
-				fixed: isPlug(r.ref) || /^J\d/.test(key) || (role === 'light' && !/^[RC]\d/.test(key)) || (main && (!!spots[id] || !!hints.get(id)?.away?.length || role === 'display' || role === 'input' || !!antennaOf(shapeOf(r.ref, r.angle ?? 0)))),
+				fixed: isPlug(r.ref) || /^J\d/.test(key) || (covers.length > 0 && tall(r.ref)) || (role === 'light' && !/^[RC]\d/.test(key)) || (main && (!!spots[id] || !!hints.get(id)?.away?.length || role === 'display' || role === 'input' || !!antennaOf(shapeOf(r.ref, r.angle ?? 0)))),
 				shape: angle => shapeOf(r.ref, angle),
 				lanes: angle => lanesOf(r.ref, shapeOf(r.ref, angle), 0, 0),
 			};

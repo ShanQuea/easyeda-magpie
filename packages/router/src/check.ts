@@ -6,6 +6,20 @@ import { atNarrowPad, boxGap, copperOf, gap, NECK_REACH, sharedLayers } from '@j
 
 export { atNarrowPad, NECK_REACH };
 
+const NECK_RUN = 5;
+
+function shortNeck(track: Track, thin: Track[], plan: RoutingPlan): boolean {
+	const least = plan.nets.find(n => n.net === track.net)?.neckWidth;
+	if (least === undefined)
+		return false;
+	const ends = (t: Track) => [[t.x1, t.y1], [t.x2, t.y2]] as const;
+	const touches = (a: Track, b: Track) => ends(a).some(p => ends(b).some(q => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01));
+	const run = [track];
+	for (const t of run)
+		run.push(...thin.filter(o => o.net === track.net && !run.includes(o) && touches(t, o)));
+	return run.every(t => t.width >= least - 1e-6) && run.reduce((sum, t) => sum + Math.hypot(t.x2 - t.x1, t.y2 - t.y1), 0) <= NECK_RUN;
+}
+
 export interface Violation {
 	nets: [string, string];
 	gap: number;
@@ -157,7 +171,7 @@ export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, o
 
 	const planned = new Map(plan.nets.map(n => [n.net, n.width]));
 	const minimums = new Map(plan.nets.map(n => [n.net, n.minWidth]));
-	const belowCurrentMinimum: RouteCheck['belowCurrentMinimum'] = [];
+	const thin: RouteCheck['belowCurrentMinimum'] = [];
 	const narrow = new Map<string, { net: string; width: number; planned: number; length: number }>();
 	for (const t of out.tracks) {
 		const minimum = minimums.get(t.net!);
@@ -165,7 +179,7 @@ export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, o
 		if (t.width >= Math.max(want - EPS, minimum ?? 0) || insideOwnPad(board, t))
 			continue;
 		if (minimum !== undefined && t.width < minimum - 1e-6 && !atNarrowPad(board, t, minimum))
-			belowCurrentMinimum.push({ track: t, minimum });
+			thin.push({ track: t, minimum });
 		if (t.width < want - EPS) {
 			const old = narrow.get(t.net!);
 			const length = (old?.length ?? 0) + Math.hypot(t.x2 - t.x1, t.y2 - t.y1);
@@ -180,6 +194,6 @@ export function checkRouting(board: Board, task: RouteTask, plan: RoutingPlan, o
 		violations: violations.sort((a, b) => a.gap - b.gap),
 		preexisting,
 		narrow: [...narrow.values()],
-		belowCurrentMinimum,
+		belowCurrentMinimum: thin.filter(({ track }) => !shortNeck(track, thin.map(x => x.track), plan)),
 	};
 }

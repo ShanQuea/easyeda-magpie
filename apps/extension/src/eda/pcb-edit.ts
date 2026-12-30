@@ -213,37 +213,62 @@ export async function updatePcb(): Promise<{ parts: number }> {
 		return props.Designator && convert !== 'no'
 			&& (Object.hasOwn(props, 'Footprint') ? !!props.Footprint : convert === 'yes');
 	});
+	/** PCB 上的件和原理图还差哪些 */
+	const compare = async (): Promise<{ count: number; differences: string[]; extra: boolean }> => {
+		await assertActivePcb(target);
+		const parts = await timed('verify imported PCB components', eda.pcb_PrimitiveComponent.getAll(), 30_000);
+		await assertActivePcb(target);
+		const byRef = new Map(parts.map(part => [part.getState_Designator(), part]));
+		const differences: string[] = [];
+		for (const { props, pinInfoMap } of expected) {
+			const ref = props.Designator!;
+			const part = byRef.get(ref);
+			if (!part || (props.Footprint && part.getState_Footprint()?.uuid !== props.Footprint)) {
+				differences.push(`${ref}: ${part ? 'footprint differs' : 'missing on PCB'}`);
+				continue;
+			}
+			const pads = part.getState_Pads();
+			for (const [number, { net }] of Object.entries(pinInfoMap ?? {})) {
+				const matching = pads?.filter(pad => pad.padNumber === number);
+				if ((net && !matching?.length) || matching?.some(pad => (pad.net || '') !== (net || '')))
+					differences.push(`${ref}.${number}: ${matching?.map(pad => pad.net || '(none)').join(', ') || '(no pad)'} → ${net || '(none)'}`);
+			}
+		}
+		const wanted = new Set(expected.map(({ props }) => props.Designator));
+		return { count: parts.length, differences, extra: [...byRef.keys()].some(ref => ref && !wanted.has(ref)) };
+	};
 	return onBoardPcb(async () => {
 		await assertActivePcb(target);
 		const importChanges = eda.pcb_Document.importChanges as (uuid?: string, force?: boolean) => Promise<boolean>;
-		if (!await timed('importChanges', importChanges.call(eda.pcb_Document, schematic.uuid, true), 120_000))
-			throw new Error('从原理图导入变更失败，请在 PCB 里手动点「设计 → 从原理图更新 PCB」看看报什么');
+		let waiting = true;
+		const landed = async (): Promise<boolean> => {
+			for (let same = 0; ;) {
+				await new Promise(resolve => setTimeout(resolve, 3000));
+				if (!waiting)
+					return false;
+				same = await compare().then(now => !now.differences.length && !now.extra, () => false) ? same + 1 : 0;
+				if (same >= 2) {
+					log('updatePcb: everything arrived, not waiting for importChanges');
+					return true;
+				}
+			}
+		};
+		try {
+			if (!await Promise.race([timed('importChanges', importChanges.call(eda.pcb_Document, schematic.uuid, true), 120_000), landed()]))
+				throw new Error('从原理图导入变更失败，请在 PCB 里手动点「设计 → 从原理图更新 PCB」看看报什么');
+		}
+		finally {
+			waiting = false;
+		}
 		await assertActivePcb(target);
 		await wakeUp();
 		let differences: string[] = [];
 		for (let attempt = 0; attempt < 20; attempt++) {
-			await assertActivePcb(target);
-			const parts = await timed('verify imported PCB components', eda.pcb_PrimitiveComponent.getAll(), 30_000);
-			await assertActivePcb(target);
-			const byRef = new Map(parts.map(part => [part.getState_Designator(), part]));
-			differences = [];
-			for (const { props, pinInfoMap } of expected) {
-				const ref = props.Designator!;
-				const part = byRef.get(ref);
-				if (!part || (props.Footprint && part.getState_Footprint()?.uuid !== props.Footprint)) {
-					differences.push(`${ref}: ${part ? 'footprint differs' : 'missing on PCB'}`);
-					continue;
-				}
-				const pads = part.getState_Pads();
-				for (const [number, { net }] of Object.entries(pinInfoMap ?? {})) {
-					const matching = pads?.filter(pad => pad.padNumber === number);
-					if ((net && !matching?.length) || matching?.some(pad => (pad.net || '') !== (net || '')))
-						differences.push(`${ref}.${number}: ${matching?.map(pad => pad.net || '(none)').join(', ') || '(no pad)'} → ${net || '(none)'}`);
-				}
-			}
+			const now = await compare();
+			differences = now.differences;
 			if (!differences.length) {
-				log(`updatePcb: verified ${expected.length} schematic parts (${parts.length} on PCB)`);
-				return { parts: parts.length };
+				log(`updatePcb: verified ${expected.length} schematic parts (${now.count} on PCB)`);
+				return { parts: now.count };
 			}
 			if (attempt < 19)
 				await new Promise(resolve => setTimeout(resolve, 250));

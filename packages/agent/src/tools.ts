@@ -17,6 +17,7 @@ import { calcTools } from './calc-tools';
 import { communityTools } from './community-tools';
 import { documentTools } from './document-tools';
 import { applySteps, describeStep, planFix } from './fix';
+import { flashTools } from './flash-tools';
 import { giftTools } from './gift-tools';
 import { guideTools } from './guides';
 import { layoutTools } from './layout-tools';
@@ -62,6 +63,8 @@ export interface Tool {
 	name: string;
 	description: string;
 	input: ObjectSchema;
+	/** 参数常被叫错的名字 → 正名 */
+	also?: Record<string, string>;
 	/** 会改图 */
 	write?: boolean;
 	group?: ToolGroup;
@@ -180,6 +183,7 @@ export const tools: Tool[] = [
 	...communityTools,
 	...shapeTools,
 	...simTools,
+	...flashTools,
 	...giftTools,
 	...layoutTools,
 	...arrangeTools,

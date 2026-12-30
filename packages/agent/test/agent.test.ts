@@ -1728,6 +1728,26 @@ describe('runAgent', () => {
 		expect(events.some(event => event.type === 'text' && event.text.includes('Reading the layout.'))).toBe(false);
 	});
 
+	it('参数名写错不会悄悄丢掉：叫得出正名的改过来，认不出的退回去', async () => {
+		const got: unknown[] = [];
+		const play: Tool = { name: 'play', description: '', input: { type: 'object', properties: { firmware: { type: 'string' }, title: { type: 'string' } } }, also: { program: 'firmware' }, run: async (_, input) => {
+			got.push(input);
+			return { ok: true };
+		} };
+		const provider = scripted([
+			[{ type: 'tool_use', id: '1', name: 'play', input: { program: 'a', title: 't' } }],
+			[{ type: 'tool_use', id: '2', name: 'play', input: { firmware: 'b', tittle: 't' } }],
+			[{ type: 'tool_use', id: '3', name: 'play', input: { firmware: 'b', program: 'c' } }],
+			[{ type: 'text', text: '好了' }],
+		]);
+		const events: AgentEvent[] = [];
+		await runAgent({ provider, context: { workspace: new Workspace(new FakeHost(LIBRARY)), locale: 'zh' }, system: 'sys', history: [{ role: 'user', content: [{ type: 'text', text: '玩' }] }], tools: [play], onEvent: e => void events.push(e) });
+		expect(got).toEqual([{ firmware: 'a', title: 't' }]);
+		const back = events.filter(e => e.type === 'tool_result') as Array<{ isError: boolean; result: string }>;
+		expect(back.map(e => e.isError)).toEqual([false, true, true]);
+		expect(back[1]!.result).toMatch(/no parameter tittle.*firmware, title/);
+	});
+
 	it('调工具、把结果交回模型、直到模型不再调工具', async () => {
 		const provider = scripted([
 			[{ type: 'text', text: '先审一遍' }, { type: 'tool_use', id: 't1', name: 'review_design', input: {} }],
@@ -2064,7 +2084,7 @@ describe('runAgent', () => {
 		['这一轮根本没查过，不多管', ['replace_part'], 2],
 	])('%s', async (_, names, requests) => {
 		const provider = scripted([
-			...names.map((name, i) => [{ type: 'tool_use' as const, id: `c${i}`, name, input: { i } }]),
+			...names.map((name, i) => [{ type: 'tool_use' as const, id: `c${i}`, name, input: {} }]),
 			[{ type: 'text', text: '检查通过了' }],
 			[{ type: 'text', text: '重新查过了' }],
 		]);

@@ -58,10 +58,12 @@ export interface StatusInfo {
 	bypass?: boolean;
 }
 
+export interface PromptWords { title?: string; yes?: string; no?: string }
+
 export type Prompt = { id: number } & PromptBody;
 type PromptBody
 	= | { kind: 'select'; title: string; items: MenuItem[]; resolve: (r: MenuResult) => void }
-		| { kind: 'permission'; title: string; lines: string[]; sensitive: boolean; tool?: string; resolve: (r: PermissionResult) => void }
+		| { kind: 'permission'; title: string; lines: string[]; sensitive: boolean; tool?: string; words?: PromptWords; resolve: (r: PermissionResult) => void }
 		| { kind: 'question'; prompt: string; resolve: (answer: string | undefined) => void };
 
 export interface TuiState {
@@ -319,8 +321,8 @@ export class TuiStore {
 		return this.ask<MenuResult>(resolve => ({ kind: 'select', title, items, resolve }));
 	}
 
-	permission(title: string, lines: string[], sensitive: boolean, tool?: string): Promise<PermissionResult> {
-		return this.ask<PermissionResult>(resolve => ({ kind: 'permission', title, lines, sensitive, tool, resolve }));
+	permission(title: string, lines: string[], sensitive: boolean, tool?: string, words?: PromptWords): Promise<PermissionResult> {
+		return this.ask<PermissionResult>(resolve => ({ kind: 'permission', title, lines, sensitive, tool, ...words && { words }, resolve }));
 	}
 
 	question(prompt: string): Promise<string | undefined> {

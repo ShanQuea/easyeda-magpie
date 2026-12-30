@@ -196,11 +196,15 @@ export function restoreBrickRefs(workspace: Workspace, refs: Iterable<[string, D
 
 export function matchBrickRefs(workspace: Workspace, components: Array<{ ref: string; lcsc?: string }>): string[] {
 	const map = brickRefs(workspace);
-	const real = new Set(components.map(c => c.ref));
-	const claimed = new Set([...map.values()].flat().map(p => p.ref).filter(ref => real.has(ref)));
+	const byRef = new Map(components.map(c => [c.ref, c]));
+	const right = (part: DrawnPart) => {
+		const c = byRef.get(part.ref);
+		return !!c && (!part.lcsc || !c.lcsc || c.lcsc === part.lcsc);
+	};
+	const claimed = new Set([...map.values()].flat().filter(right).map(p => p.ref));
 	const lost: string[] = [];
 	for (const part of [...map.values()].flat()) {
-		if (real.has(part.ref))
+		if (right(part))
 			continue;
 		const same = components.filter(c => part.lcsc && c.lcsc === part.lcsc && !claimed.has(c.ref));
 		if (same.length === 1) {
@@ -274,6 +278,88 @@ interface Seat { instance: string; /** 图上挂得出名字的网络 */ named: 
 
 const refNumber = (ref: string) => Number(/\d+$/.exec(ref)?.[0] ?? 0);
 
+function fitOf(c: Snapshot['components'][number], lcsc: string, nets: Record<string, string>, named: Set<string>): number | undefined {
+	if (c.lcsc !== lcsc)
+		return undefined;
+	let exact = 0;
+	for (const [pin, net] of Object.entries(nets)) {
+		const pins = c.pins.filter(p => p.number === pin || p.name.trim().toLowerCase() === pin.toLowerCase());
+		if (!pins.length || !pins.every(p => (named.has(net) ? p.net === net : !!p.net && !named.has(p.net))))
+			return undefined;
+		exact += pins.every(p => p.net === net) ? 1 : 0;
+	}
+	return exact;
+}
+
+function seatsOf(plan: DesignPlan, tables: Map<string, Array<{ number: string; name: string }> | undefined>): Seat[] {
+	return plan.sheets.map(sheet => ({
+		instance: sheet.instance,
+		named: new Set([...sheet.interfaces, ...plan.rails.map(r => r.net), 'GND']),
+		parts: toDraft(sheet, tables, []).parts.map(({ lcsc, nets }, i) => ({ key: sheet.parts[i]!.key, unit: sheet.parts[i]!.unit, lcsc, nets })),
+	}));
+}
+
+export function reseat(seats: Seat[], components: Snapshot['components'], before: Map<string, DrawnPart[]>): void {
+	const free = new Map(components.map(c => [c.ref, c]));
+	const wants = [...before].flatMap(([instance, list]) => {
+		const seat = seats.find(s => s.instance === instance);
+		return list.map(part => ({ part, named: seat?.named, want: seat?.parts.find(p => p.key === part.key && p.unit === part.unit) }));
+	});
+	const left = new Set(wants);
+	const pass = (score: (w: typeof wants[number], c: Snapshot['components'][number], exact: number | undefined) => boolean) => {
+		for (const w of [...left]) {
+			const { part, named, want } = w;
+			const found = [...free.values()]
+				.map(c => ({ c, exact: want && fitOf(c, want.lcsc, want.nets, named!) }))
+				.filter(({ c, exact }) => score(w, c, exact))
+				.sort((a, b) => (b.exact ?? -1) - (a.exact ?? -1) || Number(b.c.ref === part.ref) - Number(a.c.ref === part.ref) || refNumber(a.c.ref) - refNumber(b.c.ref))[0];
+			if (!found)
+				continue;
+			part.ref = found.c.ref;
+			free.delete(part.ref);
+			left.delete(w);
+		}
+	};
+	const all = (w: typeof wants[number], exact: number | undefined) => !!w.want && exact === Object.keys(w.want.nets).length;
+	pass((w, c, exact) => c.ref === w.part.ref && all(w, exact));
+	pass((w, _, exact) => all(w, exact));
+	pass((w, c, exact) => c.ref === w.part.ref && exact !== undefined);
+	pass((_, __, exact) => exact !== undefined);
+	pass((w, c) => c.ref === w.part.ref && (!w.part.lcsc || !c.lcsc || c.lcsc === w.part.lcsc));
+	for (const { part } of left) {
+		const same = [...free.values()].filter(c => part.lcsc && c.lcsc === part.lcsc);
+		part.ref = same.length === 1 ? same[0]!.ref : '';
+		free.delete(part.ref);
+	}
+}
+
+export function brokenLinks(seats: Seat[], components: Snapshot['components'], drawn: Map<string, DrawnPart[]>): string[] {
+	const byRef = new Map(components.map(c => [c.ref, c]));
+	return seats.flatMap(({ instance, named, parts }) => {
+		const nets = new Map<string, Map<string, string>>();
+		for (const { key, unit, nets: want } of parts) {
+			const c = byRef.get(drawn.get(instance)?.find(d => d.key === key && d.unit === unit)?.ref ?? '');
+			for (const [pin, net] of Object.entries(want)) {
+				if (named.has(net))
+					continue;
+				for (const p of c?.pins.filter(p => p.number === pin || p.name.trim().toLowerCase() === pin.toLowerCase()) ?? [])
+					nets.set(net, (nets.get(net) ?? new Map()).set(`${c!.ref}.${p.number}`, p.net ?? ''));
+			}
+		}
+		const apart = [...nets].filter(([, pins]) => new Set(pins.values()).size > 1).map(([net, pins]) => `${instance}: ${[...pins].map(([pin, real]) => `${pin} (${real || 'open'})`).join(', ')} belong on one net, ${net}`);
+		const first = new Map<string, string>();
+		const joined = [...nets].flatMap(([net, pins]) => {
+			const real = [...pins.values()][0];
+			if (!real)
+				return [];
+			const other = first.get(real);
+			first.set(real, other ?? net);
+			return other ? [`${instance}: ${other} and ${net} are joined (${real}) but must be separate`] : [];
+		});
+		return [...apart, ...joined];
+	});
+}
+
 export function seatParts(seats: Seat[], components: Snapshot['components'], before: Map<string, DrawnPart[]> = new Map()): { map: Map<string, DrawnPart[]>; free: string[] } {
 	const free = new Map(components.map(c => [c.ref, c]));
 	const map = new Map<string, DrawnPart[]>();
@@ -282,16 +368,8 @@ export function seatParts(seats: Seat[], components: Snapshot['components'], bef
 		for (const { key, unit, lcsc, nets } of parts) {
 			const last = before.get(instance)?.find(d => d.key === key && d.unit === unit)?.ref;
 			const fits = [...free.values()].flatMap((c) => {
-				if (c.lcsc !== lcsc)
-					return [];
-				let exact = 0;
-				for (const [pin, net] of Object.entries(nets)) {
-					const pins = c.pins.filter(p => p.number === pin || p.name.trim().toLowerCase() === pin.toLowerCase());
-					if (!pins.length || !pins.every(p => (named.has(net) ? p.net === net : !!p.net && !named.has(p.net))))
-						return [];
-					exact += pins.every(p => p.net === net) ? 1 : 0;
-				}
-				return [{ ref: c.ref, exact }];
+				const exact = fitOf(c, lcsc, nets, named);
+				return exact === undefined ? [] : [{ ref: c.ref, exact }];
 			});
 			const [found] = fits.sort((a, b) => b.exact - a.exact || Number(b.ref === last) - Number(a.ref === last) || refNumber(a.ref) - refNumber(b.ref));
 			if (!found)
@@ -316,15 +394,20 @@ export async function adoptDrawn(ctx: ToolContext, design: DesignInput): Promise
 	const plan = planDesign(design, id => library.get(id), workspace.brickPins);
 	adoptRailNames(plan, snapshot.components.flatMap(c => c.pins.flatMap(p => p.net ? [p.net] : [])));
 	const tables = await pinTables(ctx, plan.sheets.flatMap(s => s.parts.map(p => p.lcsc)));
-	const seats = plan.sheets.map((sheet): Seat => ({
-		instance: sheet.instance,
-		named: new Set([...sheet.interfaces, ...plan.rails.map(r => r.net), 'GND']),
-		parts: toDraft(sheet, tables, []).parts.map(({ lcsc, nets }, i) => ({ key: sheet.parts[i]!.key, unit: sheet.parts[i]!.unit, lcsc, nets })),
-	}));
-	const { map, free } = seatParts(seats, snapshot.components, brickRefs(workspace));
+	const { map, free } = seatParts(seatsOf(plan, tables), snapshot.components, brickRefs(workspace));
 	if (!free.length)
 		drawnRefs.set(workspace, map);
 	return free;
+}
+
+/** 画好的积木里头有没有连错 */
+export async function checkLinks(ctx: ToolContext, design: DesignInput): Promise<string[]> {
+	const { workspace } = ctx;
+	const { snapshot } = await workspace.current();
+	const library = await libraryOf(ctx);
+	const plan = planDesign(design, id => library.get(id), workspace.brickPins);
+	const tables = await pinTables(ctx, plan.sheets.flatMap(s => s.parts.map(p => p.lcsc)));
+	return brokenLinks(seatsOf(plan, tables), snapshot.components, brickRefs(workspace));
 }
 
 export interface CircuitDiff {
@@ -344,10 +427,10 @@ export async function compareCircuit(ctx: ToolContext, design: DesignInput): Pro
 	const plan = planDesign(design, id => library.get(id), workspace.brickPins);
 	const { snapshot } = await workspace.current();
 	adoptRailNames(plan, snapshot.components.flatMap(c => c.pins.flatMap(p => p.net ? [p.net] : [])));
-	matchBrickRefs(workspace, snapshot.components);
 	const map = brickRefs(workspace);
 	const byRef = new Map(snapshot.components.map(c => [c.ref, c]));
 	const tables = await pinTables(ctx, plan.sheets.flatMap(s => s.parts.map(p => p.lcsc)));
+	reseat(seatsOf(plan, tables), snapshot.components, map);
 	const diff: CircuitDiff = { draw: [], remove: [...map.keys()].filter(id => !plan.sheets.some(s => s.instance === id)), pins: [] };
 	const isAuto = (net: string | undefined) => !net || net.startsWith('$');
 	for (const sheet of plan.sheets) {
@@ -421,7 +504,7 @@ export const brickTools: Tool[] = [
 					ports: portSummary(b, l),
 				})),
 				...library.rejected.size && { notLoaded: Object.fromEntries([...library.rejected].map(([name, why]) => [name, why.slice(0, 5)])) },
-				...found.filter(b => b.category === 'mcu').length > 1 && { mcuChoice: 'Unless the user names a chip, take mcu.esp32-c3-mini: programmed over USB-C, crystal and flash inside the module, fewest parts to place and route' },
+				...found.filter(b => b.category === 'mcu').length > 1 && { mcuChoice: 'Unless the user names a chip, take mcu.esp32-c3-mini: programmed over USB-C, crystal and flash inside the module, fewest parts to place and route. Take mcu.esp32-s3 when its 10 pins run out, e.g. with a colour display' },
 				...found.some(b => b.status === 'draft') && { note: 'draft bricks have LCSC codes checked but symbol pins not yet confirmed; draw_bricks resolves pins against the library and refuses on a mismatch, and verify_bricks reports them up front.' },
 			};
 		},

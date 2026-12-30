@@ -4,7 +4,7 @@ import type { BrickParts } from '../src';
 import { describe, expect, it } from 'vitest';
 import { brickRefs, layoutGift, restoreBrickRefs, Workspace } from '../src';
 import { layoutBricks, layoutChoices, mouthOf } from '../src/brick-layout';
-import { matchBrickRefs, seatParts } from '../src/brick-tools';
+import { brokenLinks, matchBrickRefs, reseat, seatParts } from '../src/brick-tools';
 
 function part(ref: string, w: number, h: number, nets: Array<string | undefined>): BoardComponent {
 	return {
@@ -59,6 +59,13 @@ describe('编号被编辑器改过以后认回来', () => {
 		expect(brickRefs(ws).get('btn')![0]!.ref).toBe('SW1');
 	});
 
+	it('编号还在、料换了：两颗对调过，各认各的', () => {
+		const ws = new Workspace({} as never);
+		restoreBrickRefs(ws, [['mcu', [{ key: 'C2', ref: 'C8', lcsc: 'C1570' }, { key: 'C6', ref: 'C7', lcsc: 'C1525' }]]]);
+		expect(matchBrickRefs(ws, [{ ref: 'C7', lcsc: 'C1570' }, { ref: 'C8', lcsc: 'C1525' }])).toEqual([]);
+		expect(brickRefs(ws).get('mcu')!.map(p => p.ref)).toEqual(['C7', 'C8']);
+	});
+
 	it('分不清时不猜', () => {
 		expect(matchBrickRefs(setup(), [{ ref: 'SW7', lcsc: 'C1' }, { ref: 'SW8', lcsc: 'C1' }])).toEqual(['SW3', 'SW2']);
 	});
@@ -80,6 +87,31 @@ describe('整页重新编号后照接线认', () => {
 		const same = seat([['A', 'VM', 'GND'], ['B', 'VM', 'GND']]);
 		const { map } = seatParts(same, [chip('C1', 'VM', 'GND'), chip('C2', 'VM', 'GND')], new Map([['motor', [{ key: 'A', ref: 'C2' }, { key: 'B', ref: 'C1' }]]]));
 		expect(map.get('motor')!.map(p => p.ref)).toEqual(['C2', 'C1']);
+	});
+
+	it('动手改线之前重新对号：对调过的认得回来，设计多要一根线也不会改到别人头上', () => {
+		const cap = (ref: string, lcsc: string, a: string, b: string) => ({ ref, lcsc, pins: [{ number: '1', name: '1', net: a }, { number: '2', name: '2', net: b }] }) as never;
+		const seats = [{ instance: 'mcu', named: new Set(['GND', '3V3', 'LED_IO']), parts: [
+			{ key: 'C1', lcsc: 'C1570', nets: { 1: 'OSC_IN', 2: 'GND' } },
+			{ key: 'C2', lcsc: 'C1570', nets: { 1: 'OSC_OUT', 2: 'GND' } },
+			{ key: 'C6', lcsc: 'C1525', nets: { 1: '3V3', 2: 'GND' } },
+			{ key: 'C8', lcsc: 'C1525', nets: { 1: 'RTS', 2: 'RST_P' } },
+			{ key: 'R1', lcsc: 'C117', nets: { 1: 'LED_IO', 2: 'GND' } },
+		] }];
+		const before = new Map([['mcu', [{ key: 'C1', ref: 'C5', lcsc: 'C1570' }, { key: 'C2', ref: 'C8', lcsc: 'C1570' }, { key: 'C6', ref: 'C9', lcsc: 'C1525' }, { key: 'C8', ref: 'C7', lcsc: 'C1525' }, { key: 'R1', ref: 'R1', lcsc: 'C117' }]], ['gone', [{ key: 'C1', ref: 'C7', lcsc: 'C1525' }]]]);
+		const real = [cap('C5', 'C1570', 'OSC_IN', 'GND'), cap('C7', 'C1570', 'OSC_OUT', 'GND'), cap('C8', 'C1525', '3V3', 'GND'), cap('C9', 'C1525', '$1', '$2'), cap('R1', 'C117', '$3', 'GND')];
+		reseat(seats, real, before);
+		expect(before.get('mcu')!.map(p => p.ref)).toEqual(['C5', 'C7', 'C8', 'C9', 'R1']);
+		expect(before.get('gone')![0]!.ref).toBe('');
+	});
+
+	it('块里自己连的线断了、碰了都说得出来', () => {
+		const chip = (ref: string, a: string, b: string) => ({ ref, lcsc: 'C9', pins: [{ number: '1', name: '1', net: a }, { number: '2', name: '2', net: b }] }) as never;
+		const seats = seat([['A', 'X', 'GND'], ['B', 'X', 'Y'], ['C', 'Y', 'GND']]);
+		const drawn = new Map([['motor', [{ key: 'A', ref: 'U1' }, { key: 'B', ref: 'U2' }, { key: 'C', ref: 'U3' }]]]);
+		expect(brokenLinks(seats, [chip('U1', '$1', 'GND'), chip('U2', '$1', '$2'), chip('U3', '$2', 'GND')], drawn)).toEqual([]);
+		expect(brokenLinks(seats, [chip('U1', '3V3', 'GND'), chip('U2', '$1', '$2'), chip('U3', '$2', 'GND')], drawn)).toEqual([expect.stringMatching(/U1\.1 \(3V3\), U2\.1 \(\$1\) belong on one net, X/)]);
+		expect(brokenLinks(seats, [chip('U1', '$1', 'GND'), chip('U2', '$1', '$1'), chip('U3', '$1', 'GND')], drawn)).toEqual([expect.stringMatching(/X and Y are joined/)]);
 	});
 
 	it('少了一颗就不算认出，多出来的如实报', () => {

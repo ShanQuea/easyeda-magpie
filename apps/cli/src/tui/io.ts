@@ -18,14 +18,14 @@ export function tuiPrompts(store: TuiStore, options: { yes: boolean; currentTool
 	const confirm: DesignHost['confirm'] = async (lines, opts) => {
 		const sensitive = !!opts?.sensitive;
 		const tool = options.currentTool();
-		if (options.bypass?.()) {
+		if (options.bypass?.() && !opts?.always) {
 			store.note(`已自动批准${tool ? ` · ${tool}` : ''}：${lines[0] ?? ''}${lines.length > 1 ? ` 等 ${lines.length} 项` : ''}`);
 			return true;
 		}
 		if (!sensitive && (options.yes || (tool && always.has(tool))))
 			return true;
-		const title = sensitive ? '敏感改动' : `将要修改${tool ? ` · ${tool}` : ''}`;
-		const answer = await store.permission(title, lines, sensitive, tool);
+		const title = opts?.title ?? (sensitive ? '敏感改动' : `将要修改${tool ? ` · ${tool}` : ''}`);
+		const answer = await store.permission(title, lines, sensitive, tool, opts);
 		if (answer.choice === 'always' && tool)
 			always.add(tool);
 		if (answer.choice === 'deny') {

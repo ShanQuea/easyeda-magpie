@@ -13,6 +13,7 @@ export interface NetPlan {
 	/** 线宽 mm */
 	width: number;
 	minWidth?: number;
+	neckWidth?: number;
 	/** 小的先布 */
 	order: number;
 	why: string;
@@ -206,9 +207,10 @@ export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []
 			continue;
 		const wide = Math.ceil(widthForCurrent(current, c.stackup.outerCopper, true) * 100) / 100;
 		const tight = Math.ceil(widthForCurrent(current, c.stackup.outerCopper, true, 20) * 100) / 100;
+		const neck = Math.ceil(widthForCurrent(current, c.stackup.outerCopper, true, 30) * 100) / 100;
 		const old = plans.get(net);
 		const cls = wide <= width ? old?.class ?? 'power' : old?.class === 'switch-node' ? 'switch-node' : 'high-current';
-		plans.set(net, { net, class: cls, width: Math.max(width, wide), order: ORDER[cls], why: `${current}A in the design, IPC-2221`, ...tight > (rules?.track?.min ?? EASYEDA_DEFAULT_MIN_WIDTH) && { minWidth: tight } });
+		plans.set(net, { net, class: cls, width: Math.max(width, wide), order: ORDER[cls], why: `${current}A in the design, IPC-2221`, ...tight > (rules?.track?.min ?? EASYEDA_DEFAULT_MIN_WIDTH) && { minWidth: tight, neckWidth: neck } });
 	}
 
 	const pour = new Set<string>();

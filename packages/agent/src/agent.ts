@@ -95,6 +95,18 @@ const PARALLEL_READ_TOOLS = new Set([
 ]);
 const PCB_REPAIR_EDITS = new Set(['apply_routing', 'repair_track_clearance', 'place_parts', 'place_by_pin', 'arrange', 'apply_layout', 'apply_placement', 'pour_ground', 'check_ground']);
 
+function namedInput(tool: Tool, input: Record<string, unknown>): Record<string, unknown> {
+	const known = tool.input.properties;
+	const named = Object.fromEntries(Object.entries(input).map(([key, value]) => {
+		const real = tool.also?.[key];
+		return [real && !(real in input) ? real : key, value];
+	}));
+	const odd = Object.keys(named).filter(key => !Object.hasOwn(known, key));
+	if (odd.length && Object.keys(known).length)
+		throw new Error(`${tool.name} has no parameter ${odd.join(', ')}, so nothing was run. Its parameters: ${Object.keys(known).join(', ')}. Call it again with the right names`);
+	return named;
+}
+
 export async function runAgent(options: AgentOptions): Promise<AgentEnd> {
 	const context = options.context;
 	if (options.signal)
@@ -240,6 +252,7 @@ async function loop(options: AgentOptions): Promise<AgentEnd> {
 			try {
 				if (!tool)
 					throw new Error(`Unknown tool ${call.name}`);
+				const given = namedInput(tool, call.input);
 				const group = groupOf(tool);
 				if (grouped && group && !loaded.has(group)) {
 					loaded = new Set([...loaded, group]);
@@ -274,7 +287,7 @@ async function loop(options: AgentOptions): Promise<AgentEnd> {
 					onEvent?.({ type: 'tool_progress', id: call.id, name: call.name, message });
 				}, 5_000);
 				try {
-					result = await stoppable(tool.run(toolContext, call.input), signal);
+					result = await stoppable(tool.run(toolContext, given), signal);
 				}
 				finally {
 					clearInterval(heartbeat);

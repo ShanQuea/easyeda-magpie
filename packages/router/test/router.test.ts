@@ -843,6 +843,23 @@ describe('网格布线器', () => {
 		expect(done.check.open).toEqual([]);
 	});
 
+	it('只窄几毫米的一小截放行，窄一长段、或者窄得太狠的照样拦', () => {
+		const s = new SnapshotBuilder().r('R1', '1k', 'X', 'P').r('R2', '1k', 'P', 'Y').build();
+		const b = new BoardBuilder(s).outline(0, 0, 30, 20).place('R1', 4, 10).place('R2', 26, 10).build();
+		const plan = planOf(b, [{ net: 'P', current: 1.257 }] as never);
+		const net = plan.nets.find(n => n.net === 'P')!;
+		expect(net.neckWidth).toBeLessThan(net.minWidth!);
+		const task = buildRouteTask(b.board!, plan);
+		const thin = (length: number, width: number) => checkRouting(b.board!, task, plan, { tracks: [
+			{ net: 'P', layer: 'top', x1: 6, y1: 5, x2: 10, y2: 5, width: net.width },
+			{ net: 'P', layer: 'top', x1: 10, y1: 5, x2: 10 + length / 2, y2: 5, width },
+			{ net: 'P', layer: 'top', x1: 10 + length / 2, y1: 5, x2: 10 + length, y2: 5, width },
+		], vias: [] }).belowCurrentMinimum.length;
+		expect(thin(4, net.neckWidth!)).toBe(0);
+		expect(thin(8, net.neckWidth!)).toBe(2);
+		expect(thin(4, net.neckWidth! - 0.03)).toBe(2);
+	});
+
 	it('按电流算过线宽的不收窄：宁可绕远也不从窄缝挤过去', () => {
 		const s = new SnapshotBuilder().r('R1', '1k', 'X', 'P').r('R2', '1k', 'P', 'Y').build();
 		const b = new BoardBuilder(s).outline(0, 0, 20, 20).place('R1', 4, 10).place('R2', 16, 10).track('W', 'top', 10, 0.5, 10, 9.45, 0.4).track('W', 'top', 10, 10.55, 10, 19.5, 0.4).track('W', 'bottom', 10, 0.5, 10, 17, 0.4).build();

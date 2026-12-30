@@ -44,6 +44,7 @@ describe('simulate_board', () => {
 		expect(board.parts.find((p: { kind: string }) => p.kind === 'ws2812').leds).toHaveLength(8);
 		expect(board.i2c).toEqual([{ address: 0x3C, model: 'ssd1306', sda: expect.any(Number), scl: expect.any(Number) }]);
 		expect(board.firmware).toContain('neopixel.NeoPixel');
+		expect(out.program).toMatch(/skeleton.*NOT a program of yours/);
 		expect(board.notes.join()).toMatch(/usb.*ldo.*shift/);
 		const script = page!.html.match(/<script type="module">([\s\S]*?)<\/script>/)![1]!;
 		// eslint-disable-next-line no-new-func
@@ -100,13 +101,14 @@ describe('simulate_board', () => {
 		const uno = { instances: [{ id: 'usb', brick: 'power.usb-c-5v' }, { id: 'mcu', brick: 'mcu.atmega328p-uno' }, { id: 'led', brick: 'light.led' }] };
 		const ctx = { workspace: new Workspace(host), locale: 'zh' as const };
 		let sketch = '';
-		host.compileArduino = async (s) => {
+		host.compileProgram = async (s, chip) => {
 			sketch = s;
+			expect(chip.model).toBe('atmega328p');
 			return { hex: 'OjAwMDAwMDAxRkY=' };
 		};
 		const out = await simulate.run(ctx, uno) as Record<string, any>;
 		expect(sketch).toContain('void setup()');
-		expect(out.program).toMatch(/^compiled/);
+		expect(out.program).toMatch(/; compiled on this computer/);
 		expect(out.simulated.join()).toMatch(/led D\d/);
 		expect(boardOf(html)).toMatchObject({ chip: 'atmega328p', compiled: { data: 'OjAwMDAwMDAxRkY=' } });
 		expect(html).toContain('export const CPU');
@@ -115,13 +117,38 @@ describe('simulate_board', () => {
 		// eslint-disable-next-line no-new-func
 		expect(() => new Function(script)).not.toThrow();
 
-		host.compileArduino = async () => ({ error: 'Adafruit_NeoPixel.h: No such file' });
+		host.compileProgram = async () => ({ error: 'Adafruit_NeoPixel.h: No such file' });
 		const failed = await simulate.run(ctx, uno) as Record<string, any>;
 		expect(failed.compileError).toContain('NeoPixel');
 		expect(failed.program).toMatch(/waits for a compiled/);
 		expect(boardOf(html).compiled).toBeUndefined();
 
 		await expect(simulate.run(ctx, { ...uno, firmware: 'print("hi")' })).rejects.toThrow('setup 和 loop');
+
+		const asked: string[] = [];
+		const how: unknown[] = [];
+		let installed = false;
+		let answer = false;
+		host.confirm = async (lines, options) => {
+			asked.push(lines.join('\n'));
+			how.push(options);
+			return answer;
+		};
+		host.compileProgram = async () => (installed ? { hex: 'OjAwMDAwMDAxRkY=' } : { missing: 'avr', label: 'Arduino', download: 50, disk: 250 });
+		host.installBuildTools = async (core) => {
+			installed = core === 'avr';
+		};
+		const skipped = await simulate.run(ctx, uno) as Record<string, any>;
+		expect(skipped).toMatchObject({ shown: true, program: expect.stringMatching(/no build tools/), tell: expect.stringContaining('先不装「Arduino 扩展」') });
+		await simulate.run(ctx, uno);
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toMatch(/50 MB[\s\S]*不装也行/);
+		// 自动模式也得问
+		expect(how[0]).toMatchObject({ always: true, yes: '装上，接着试玩', no: '先不装' });
+		await simulate.run(ctx, { ...uno, install_tools: true });
+		expect(asked).toHaveLength(2);
+		answer = true;
+		expect((await simulate.run({ workspace: new Workspace(host), locale: 'zh' as const }, uno) as Record<string, any>).program).toMatch(/; compiled on this computer/);
 	});
 });
 

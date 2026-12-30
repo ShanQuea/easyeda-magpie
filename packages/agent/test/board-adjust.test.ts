@@ -301,3 +301,18 @@ describe('adjust_board', () => {
 		expect(await adjustBoard({ workspace: other, locale: 'zh' }, { moves: [{ part: 'btn', x: 1, y: 1 }] })).toMatchObject({ applied: false });
 	});
 });
+
+it('插彩屏的板子：屏幕横平竖直，继电器、按键和天线都不在屏幕底下，舵机的大电容挨着它的插座', () => {
+	const d = draw([{ id: 'usb', brick: 'power.usb-c-5v' }, { id: 'ldo', brick: 'power.ldo-3v3' }, { id: 'mcu', brick: 'mcu.esp32-s3' }, { id: 'lcd', brick: 'display.tft-spi-header' }, { id: 'pump', brick: 'interface.relay-5v' }, { id: 'arm', brick: 'motor.servo-header' }, { id: 'btn', brick: 'input.button' }]);
+	const layout = layoutBricks(d.board, d.parts, d.roles, outlineOf(72, 58), { antenna: true, heavy: ['VBUS', 'PUMP_COM', 'PUMP_NO', 'PUMP_NC'] });
+	expect(layout.unplaced).toEqual([]);
+	const board = boardWith(d.board, layout, outlineOf(72, 58));
+	expect(clashes(board)).toEqual([]);
+	const [screen] = layout.covers;
+	expect([screen![2] - screen![0], screen![3] - screen![1]].map(Math.round)).toEqual([32, 44]);
+	const box = (ref: string) => bodyOf(board.components.find(c => c.ref === ref)!);
+	const under = (b: readonly number[]) => b[0]! < screen![2] - 0.1 && b[2]! > screen![0] + 0.1 && b[1]! < screen![3] - 0.1 && b[3]! > screen![1] + 0.1;
+	expect(['pump_K1', 'btn_SW1'].filter(ref => under(box(ref)))).toEqual([]);
+	expect(layout.keepouts.filter(under)).toEqual([]);
+	expect(Math.hypot(at(layout, 'arm_C1').x - at(layout, 'arm_J1').x, at(layout, 'arm_C1').y - at(layout, 'arm_J1').y)).toBeLessThan(14);
+});
