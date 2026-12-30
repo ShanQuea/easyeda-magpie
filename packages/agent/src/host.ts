@@ -60,6 +60,10 @@ export interface PartCandidate {
 
 export interface BoardImage { id: string; layer: number; x: number; y: number; width: number; height: number }
 
+export interface ProgramChip { model: string; part?: string; clock?: number }
+
+export interface ConfirmOptions { sensitive?: boolean; always?: boolean; title?: string; yes?: string; no?: string }
+
 export interface DesignHost {
 	readNetlist: () => Promise<{ text: string; board: string; projectKey?: string; config?: MagpieConfig }>;
 	locate: (target: { refs: string[]; nets: string[] }) => Promise<boolean>;
@@ -102,7 +106,11 @@ export interface DesignHost {
 	listImages?: () => Promise<BoardImage[]>;
 	simRuntime?: () => Promise<{ mjs: string; wasm: string; rp2040?: string; avr?: string }>;
 	playTest?: (job: PlayJob) => Promise<PlayResult | undefined>;
-	compileArduino?: (sketch: string) => Promise<{ hex: string } | { error: string } | undefined>;
+	compileProgram?: (sketch: string, chip: ProgramChip, onProgress?: (what: string) => void) => Promise<{ hex: string; bytes?: number } | { error: string } | { missing: string; label: string; download: number; disk: number }>;
+	burners?: (chip: ProgramChip) => Promise<{ found: Array<{ way: string; label: string; port?: string }>; hint: string }>;
+	burn?: (job: { chip: ProgramChip; firmware: string; hex?: string; burner: { way: string; label: string; port?: string } }, onProgress?: (what: string, part?: number) => void) => Promise<{ said: string; notes: string[] }>;
+	/** 下载安装编译工具，用户同意了才能叫 */
+	installBuildTools?: (core: string, onProgress?: (what: string) => void) => Promise<void>;
 	showSimulation?: (html: string, title: string) => Promise<{ shown: boolean; path?: string }>;
 	sharePage?: (html: string, title: string) => Promise<{ url: string; minutes: number; shown: boolean; path?: string }>;
 	userBricks?: () => Promise<Array<{ name: string; brick: unknown }>>;
@@ -117,7 +125,7 @@ export interface DesignHost {
 	writeGuidanceMemory?: (key: string, summary: GuidanceSummary) => Promise<void>;
 	drawBlock?: (block: BlockDraft) => Promise<{ refs: string[]; outside?: boolean; page?: string; sheet?: string }>;
 	probe?: (step: string, n?: number) => Promise<unknown>;
-	confirm: (lines: string[], options?: { sensitive?: boolean }) => Promise<boolean>;
+	confirm: (lines: string[], options?: ConfirmOptions) => Promise<boolean>;
 	ask?: (question: string, options: Array<{ label: string; description?: string }>) => Promise<string | undefined>;
 	readRules?: () => Promise<{ name?: string; config: unknown }>;
 	writeRules?: (config: unknown) => Promise<boolean>;

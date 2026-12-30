@@ -52,6 +52,10 @@ export function loadSimRuntime(): Promise<SimRuntime> {
 	});
 }
 
-export { compileArduino, findArduinoCli } from './arduino';
+export type { BuildChip, Built, Target } from './arduino';
+export { compileSketch, targetOf } from './arduino';
+export type { Core, InstallProgress, Net } from './build-tools';
+export { CORES, findArduinoCli, findTools, hasBuildTools, hasCore, installTools, removeTools, toolsHome } from './build-tools';
+export { burn, type Burner, type BurnJob, type BurnOptions, type Burnt, canBurn, findBurners } from './burn';
 export { playTest } from './playtest-node';
 export { lanAddress, qrPage, qrSvg, sharePage } from './share';

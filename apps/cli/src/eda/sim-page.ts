@@ -1,15 +1,23 @@
 import type { DesignHost } from '@jlc-magpie/agent';
+import type { BurnJob, Core } from '@jlc-magpie/sim/node';
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { compileArduino as compile, loadSimRuntime, playTest as play, qrPage, sharePage as serve } from '@jlc-magpie/sim/node';
+import { burn as burnBoard, compileSketch, CORES, findBurners, installTools, loadSimRuntime, playTest as play, qrPage, sharePage as serve } from '@jlc-magpie/sim/node';
+import { netFor } from '../net-for';
 
 export const simRuntime: NonNullable<DesignHost['simRuntime']> = () => loadSimRuntime();
 
 export const playTest: NonNullable<DesignHost['playTest']> = job => play(job);
 
-export const compileArduino: NonNullable<DesignHost['compileArduino']> = sketch => compile(sketch);
+export const compileProgram: NonNullable<DesignHost['compileProgram']> = async (sketch, chip, onProgress) => compileSketch(sketch, chip, { ...await netFor('https://github.com'), ...onProgress && { onProgress } });
+
+export const installBuildTools: NonNullable<DesignHost['installBuildTools']> = async (core, onProgress) => {
+	if (!Object.hasOwn(CORES, core))
+		throw new Error(`No build tools for ${core}`);
+	await installTools(core as Core, { ...await netFor('https://github.com'), onProgress: ({ what, part }) => onProgress?.(part === undefined ? what : `${what} ${Math.round(part * 100)}%`) });
+};
 
 function openInBrowser(path: string): boolean {
 	if (process.env.MAGPIE_NO_BROWSER)
@@ -40,3 +48,8 @@ export function saveSimulation(html: string, title: string, folder: string): { s
 	writeFileSync(path, html);
 	return { shown: openInBrowser(path), path };
 }
+
+export const burners: NonNullable<DesignHost['burners']> = chip => findBurners(chip);
+
+/** 写进真板子。只在用户点过头以后叫 */
+export const burn: NonNullable<DesignHost['burn']> = async (job, onProgress) => burnBoard(job as BurnJob, { ...await netFor('https://micropython.org'), ...onProgress && { onProgress } });
