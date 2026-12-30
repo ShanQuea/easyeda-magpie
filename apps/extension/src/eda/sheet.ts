@@ -14,6 +14,15 @@ export async function sheetBox(): Promise<Rect | undefined> {
 	return box ? [box.minX, box.minY, box.maxX, box.maxY] : undefined;
 }
 
+export async function sheetReady(): Promise<boolean> {
+	for (let i = 0; i < 20; i++) {
+		if (await sheetBox())
+			return true;
+		await new Promise(resolve => setTimeout(resolve, 250));
+	}
+	return false;
+}
+
 export async function resizeSheet(size: string): Promise<boolean> {
 	const box = await sheetBox();
 	if (!box)

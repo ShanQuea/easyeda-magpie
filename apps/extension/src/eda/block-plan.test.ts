@@ -339,6 +339,13 @@ describe('四段线汇成一点', () => {
 		expect(length).toBe(40 + 20 + 20);
 	});
 
+	it('抽走的第四段正好连着两边：主体断成的几截分开画，不放在一次里', () => {
+		const pins: Array<[Point, Point]> = [[[355, -125], [375, -125]], [[355, -115], [375, -115]], [[355, -105], [375, -105]], [[375, -125], [375, -115]], [[375, -115], [375, -105]]];
+		const rest: Array<[Point, Point]> = [[[430, -115], [395, -115]], [[430, -350], [430, -115]]];
+		const bridge: [Point, Point] = [[395, -115], [375, -115]];
+		expect(splitCrosses([...pins, ...rest, bridge])).toEqual([pins, rest, [bridge]]);
+	});
+
 	it('没有十字的一次画完，一段不少', () => {
 		const lines: Array<[Point, Point]> = [[[0, 0], [10, 0]], [[10, 0], [20, 0]], [[10, 0], [10, 10]]];
 		expect(splitCrosses(lines)).toEqual([lines]);

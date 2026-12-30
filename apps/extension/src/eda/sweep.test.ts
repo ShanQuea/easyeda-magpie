@@ -19,6 +19,7 @@ function fakePage(page: {
 	};
 	const component = (id: string, at?: [number, number]) => ({
 		getState_PrimitiveId: () => id,
+		getState_Designator: () => id,
 		getState_X: () => at?.[0],
 		getState_Y: () => at?.[1],
 	});
@@ -27,7 +28,7 @@ function fakePage(page: {
 			getAll: async (type: string) => type === 'netflag'
 				? Object.entries(page.flags).map(([id, at]) => component(id, at))
 				: Object.keys(page.parts).map(id => component(id)),
-			getAllPinsByPrimitiveId: async (id: string) => page.parts[id]?.pins.map(([x, y]) => ({ getState_X: () => x, getState_Y: () => y })),
+			getAllPinsByPrimitiveId: async (id: string) => page.parts[id]?.pins.map(([x, y], i) => ({ getState_X: () => x, getState_Y: () => y, getState_PinNumber: () => String(i + 1) })),
 			getAllPrimitiveId: async () => [...Object.keys(page.parts), ...Object.keys(page.flags)],
 			delete: async (ids: string[]) => {
 				await drop(page.flags)(ids.filter(id => id in page.flags));
@@ -85,5 +86,39 @@ describe('删器件后清扫', { timeout: 30_000 }, () => {
 		const { sweep } = await import('./sheet-edit');
 		await sweep({ pins: [[100, 0]], boxes: [[90, -5, 100, 5]] });
 		expect(deleted).toEqual(['stub']);
+	});
+});
+
+describe('整块删掉', { timeout: 30_000 }, () => {
+	it('只在件之间走的线跟着一起清，不一只脚一只脚断；和留下的件共用的线才单独断', async () => {
+		const page = {
+			parts: {
+				U1: { box: [0, 0, 20, 20] as Box, pins: [[20, 10], [20, 0]] as Array<[number, number]> },
+				C1: { box: [60, 0, 80, 20] as Box, pins: [[60, 10], [80, 10]] as Array<[number, number]> },
+				R1: { box: [60, -40, 80, -20] as Box, pins: [[60, -30], [80, -30]] as Array<[number, number]> },
+			},
+			wires: { inner: [20, 10, 60, 10], outer: [20, 0, 40, 0, 40, -30, 60, -30] },
+			flags: { gnd: [80, 10] as [number, number] },
+			frames: {},
+			texts: {},
+		};
+		const deleted = fakePage(page);
+		let exports = 0;
+		const now = { uuid: 'p1', name: 'P1' };
+		Object.assign(eda, {
+			dmt_Schematic: { getCurrentSchematicPageInfo: async () => now, getCurrentSchematicAllSchematicPagesInfo: async () => [now], getCurrentSchematicInfo: async () => ({ uuid: 's', page: [now] }) },
+			dmt_EditorControl: { openDocument: async () => 't' },
+			sch_Netlist: { getNetlist: async () => {
+				exports++;
+				return JSON.stringify({ components: Object.fromEntries(Object.keys(page.parts).map(ref => [ref, { props: { Designator: ref }, pinInfoMap: {} }])) });
+			} },
+		});
+		const { deleteParts } = await import('./sheet-edit');
+		expect(await deleteParts(['U1', 'C1'])).toEqual({ deleted: ['U1', 'C1'], missing: [] });
+		expect(Object.keys(page.parts)).toEqual(['R1']);
+		expect(deleted).toContain('inner');
+		expect(deleted).toContain('gnd');
+		// 共用的那只脚断一次、最后核对一次
+		expect(exports).toBeLessThanOrEqual(3);
 	});
 });

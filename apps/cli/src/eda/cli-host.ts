@@ -1,4 +1,4 @@
-import type { BlockDraft, BridgeMethod, CopperLayerCount, DesignHost, DrcResult, PartMove, PartQuery, RoutingDraft } from '@jlc-magpie/agent';
+import type { BlockDraft, BridgeMethod, CopperLayerCount, DesignHost, DrcResult, PartMove, PartQuery, RouteOptions, RoutingDraft } from '@jlc-magpie/agent';
 import type { MagpieConfig } from '@jlc-magpie/core';
 import type { RouteTask } from '@jlc-magpie/router';
 import type { DatasheetReader } from '../datasheet';
@@ -8,6 +8,7 @@ import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { cpus, freemem } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { readProofs, readUserBricks, saveProof, saveUserBrick } from '@jlc-magpie/bricks/node';
@@ -17,6 +18,7 @@ import { EditorLink, LinkTimeout } from './link';
 import { route } from './route';
 import { RUNTIME_GLOBAL } from './runtime';
 import { compileArduino, playTest, saveSimulation, shareSimulation, simRuntime } from './sim-page';
+import { tidyPages } from './tidy-pages';
 
 export const CALLER = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -152,6 +154,8 @@ export class CliHost implements DesignHost {
 	writeGuidanceMemory?: DesignHost['writeGuidanceMemory'];
 	readonly guidance?: SharedGuidance;
 	folder?: string;
+	/** 自己打开的那个工程文件 */
+	private project?: string;
 
 	private constructor(readonly session: string, readonly owned: boolean, private options: CliHostOptions) {
 		this.confirm = options.confirm;
@@ -169,11 +173,13 @@ export class CliHost implements DesignHost {
 	/** 无界面打开工程，退出时关掉这个会话 */
 	static async open(project: string, options: CliHostOptions): Promise<CliHost> {
 		const exec = options.exec ?? spawnExec(options.executable ?? 'lceda-pro');
+		tidyPages(project);
 		const opened = await run<{ sessionId: string }>(exec, ['open', '--path', project, '--headless'], undefined, 3 * 60_000);
 		if (!opened?.sessionId)
 			throw new EdaCliError('EasyEDA did not return a session ID');
 		const host = new CliHost(opened.sessionId, true, { ...options, exec, link: options.link ?? !options.exec });
 		host.folder = dirname(resolve(project));
+		host.project = project;
 		return host;
 	}
 
@@ -196,6 +202,8 @@ export class CliHost implements DesignHost {
 			return;
 		await this.queue.catch(() => {});
 		await run(this.exec, ['session', 'close', '--session', this.session, '--destroy'], undefined, 60_000);
+		if (this.project)
+			tidyPages(this.project);
 	}
 
 	call<T>(method: string, params: unknown[], timeout?: number): Promise<T> {
@@ -374,7 +382,7 @@ export class CliHost implements DesignHost {
 	runSchematicDrc = () => this.call<DrcResult>('runSchematicDrc', []);
 	deleteParts = (refs: string[]) => this.call<{ deleted: string[]; missing: string[] }>('deleteParts', [refs]);
 	addKeepout: NonNullable<DesignHost['addKeepout']> = (box, layer, rules, polygon) => this.call('addKeepout', [box, layer, rules, polygon]);
-	deleteCopper = (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean }) => this.call<{ tracks: number; vias: number; keepouts?: number }>('deleteCopper', [filter]);
+	deleteCopper = (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean; pours?: boolean }) => this.call<{ tracks: number; vias: number; keepouts?: number }>('deleteCopper', [filter]);
 	export3d = () => this.call<{ obj: string; mtl?: string }>('export3d', []);
 	updatePcb = () => this.call<{ parts: number }>('updatePcb', []);
 	drawOutline: NonNullable<DesignHost['drawOutline']> = (width, height, polygon) => this.call('drawOutline', [width, height, polygon]);
@@ -418,7 +426,8 @@ export class CliHost implements DesignHost {
 	sharePage: NonNullable<DesignHost['sharePage']> = async (html, title) => shareSimulation(html, title, this.folder ?? process.cwd());
 
 	/** 布线在本机后台线程跑 */
-	route = (task: RouteTask, options: { timeout?: number } = {}) => route(task, options, line => this.options.log?.(line));
+	route = (task: RouteTask, options: RouteOptions = {}) => route(task, options, line => this.options.log?.(line));
+	routesAtOnce = () => Math.max(1, Math.min(3, cpus().length - 2, Math.floor((freemem() - 500e6) / 300e6)));
 	supports = (method: keyof DesignHost) => LOCAL.has(method) || (method === 'rasterize' ? !!rasterize : !this.methods || this.methods.has(method as BridgeMethod));
 }
 

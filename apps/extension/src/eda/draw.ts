@@ -7,10 +7,10 @@ import { conflicts, loose, nextSlot, planBlock, POWER_NET, splitCrosses } from '
 import { forgetPages, locate, openPageOf } from './locate';
 import { log } from './log';
 import { modifyComponent } from './modify';
-import { netlistText, openSchematic, partIn, waitForNetlist } from './netlist';
+import { expectDrawn, netlistText, openSchematic, partIn, refreshEmptyPage, waitForNetlist } from './netlist';
 import { deviceByLcsc } from './parts';
 import { removeConfirmed } from './remove';
-import { resizeSheet, sheetBox } from './sheet';
+import { resizeSheet, sheetBox, sheetReady } from './sheet';
 import { insideFrame, overlaps, SHEET_SIZES, sizeOf, usable } from './sheet-fit';
 
 type Point = [number, number];
@@ -352,6 +352,7 @@ export async function rollback(before: PageIds): Promise<number> {
 	log(`drawBlock rollback: ${parts.length} parts, ${wires.length} wires, ${polygons.length + texts.length} frame/text${left.length ? `, ${left.length} left` : ''}`);
 	if (left.length)
 		throw new Error(`${left.length}/${total} 个图元删不掉`);
+	await refreshEmptyPage();
 	return total;
 }
 
@@ -423,6 +424,7 @@ async function drawBlockOnce(block: BlockDraft, entered: () => Promise<void>): P
 		await clearMeasured();
 		const same = await pageNamed(block.title);
 		if (same && await enterPage(same.uuid)) {
+			await sheetReady();
 			await entered();
 			({ taken, parked, measured, plan, size } = await prepare());
 			spot = await blockSpot(size, taken);
@@ -435,6 +437,7 @@ async function drawBlockOnce(block: BlockDraft, entered: () => Promise<void>): P
 	if (!spot && !page) {
 		const created = await newPage(await freePageName(block.title));
 		if (created) {
+			await sheetReady();
 			await entered();
 			page = (await eda.dmt_Schematic.getSchematicPageInfo(created))?.name ?? block.title;
 		}
@@ -548,6 +551,7 @@ async function drawBlockOnce(block: BlockDraft, entered: () => Promise<void>): P
 		const problems = text ? netMismatches(JSON.parse(text) as NetlistJson, placed) : [];
 		throw new Error(`「${block.title}」画完核对网表没对上${problems.length ? `：${problems.slice(0, 8).join('；')}${problems.length > 8 ? ` 等 ${problems.length} 处` : ''}` : '（读不到网表）'}`);
 	}
+	expectDrawn(matches);
 	// 画完再量一次：框里没装下就如实说
 	const box = await sheetBox();
 	const outside = box && !insideFrame([frame], box);

@@ -10,7 +10,7 @@ function fakeEda(ids: Record<string, string[]>) {
 			return true;
 		},
 	});
-	vi.stubGlobal('eda', { sch_PrimitiveComponent: kind('parts'), sch_PrimitiveWire: kind('wires'), sch_PrimitivePolygon: kind('polygons'), sch_PrimitiveText: kind('texts') });
+	vi.stubGlobal('eda', { sch_PrimitiveComponent: { ...kind('parts'), getAll: async () => ids.parts }, sch_PrimitiveWire: kind('wires'), sch_PrimitivePolygon: kind('polygons'), sch_PrimitiveText: kind('texts') });
 	return deleted;
 }
 
@@ -88,6 +88,52 @@ describe('画功能块失败回滚', () => {
 		expect(await rollback(before)).toBe(3);
 		expect(deleted).toEqual({ parts: ['U12', 'U13'], wires: ['w2'] });
 		expect(ids.parts).toEqual(['U1']);
+	});
+
+	it('整页撤空了：碰一下让网表重算，别留着已经不在的零件', async () => {
+		const ids: Record<string, string[]> = { parts: [], wires: [], polygons: [], texts: [] };
+		fakeEda(ids);
+		let stale = true;
+		Object.assign(eda.sch_PrimitiveComponent, { getAll: async () => ids.parts });
+		Object.assign(eda.sch_PrimitiveWire, { create: async () => {
+			ids.wires!.push('touch');
+			stale = false;
+			return { getState_PrimitiveId: () => 'touch' };
+		} });
+		const { pageIds, rollback } = await import('./draw');
+		const before = await pageIds();
+		ids.parts!.push('U12');
+		expect(await rollback(before)).toBe(1);
+		expect(stale).toBe(false);
+		expect(ids.wires).toEqual([]);
+	});
+});
+
+describe('更新 PCB 前读网表', () => {
+	it('有几页还是没编号的样子：逐页碰一下，编号齐了再用', async () => {
+		vi.useFakeTimers();
+		const touched: string[] = [];
+		let active = 'p1';
+		vi.stubGlobal('eda', {
+			dmt_EditorControl: { openDocument: async (id: string) => {
+				active = id;
+			} },
+			dmt_Schematic: { getCurrentSchematicInfo: async () => ({ uuid: 's' }), getCurrentSchematicPageInfo: async () => ({ uuid: active }), getCurrentSchematicAllSchematicPagesInfo: async () => [{ uuid: 'p1' }, { uuid: 'p2' }] },
+			sch_PrimitiveWire: {
+				create: async () => {
+					touched.push(active);
+					return { getState_PrimitiveId: () => 'w' };
+				},
+				delete: async () => true,
+			},
+			sch_Netlist: { getNetlist: async () => JSON.stringify({ components: { a: { props: { Designator: touched.includes('p2') ? 'U1' : 'U?' } } } }) },
+		});
+		const { numberedNetlist } = await import('./netlist');
+		const result = numberedNetlist();
+		await vi.runAllTimersAsync();
+		expect(await result).toContain('U1');
+		expect(touched).toEqual(['p1', 'p2']);
+		expect(active).toBe('p1');
 	});
 });
 

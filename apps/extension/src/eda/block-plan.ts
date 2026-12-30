@@ -205,6 +205,27 @@ function cutAtJoints(lines: Array<[Point, Point]>): Array<[Point, Point]> {
 	return [...out.values()];
 }
 
+function islands(lines: Array<[Point, Point]>): Array<Array<[Point, Point]>> {
+	const on = ([x, y]: Point, [[ax, ay], [bx, by]]: [Point, Point]) =>
+		(bx - ax) * (y - ay) === (by - ay) * (x - ax) && x >= Math.min(ax, bx) && x <= Math.max(ax, bx) && y >= Math.min(ay, by) && y <= Math.max(ay, by);
+	const crossing = ([a, b]: [Point, Point], [c, d]: [Point, Point]) =>
+		a[0] === b[0] && c[1] === d[1] && on([a[0], c[1]], [a, b]) && on([a[0], c[1]], [c, d]);
+	const touch = (p: [Point, Point], q: [Point, Point]) => p.some(x => on(x, q)) || q.some(x => on(x, p)) || crossing(p, q) || crossing(q, p);
+	const out: Array<Array<[Point, Point]>> = [];
+	const left = [...lines];
+	while (left.length) {
+		const group = [left.shift()!];
+		for (let i = 0; i < group.length; i++) {
+			for (let k = left.length - 1; k >= 0; k--) {
+				if (touch(group[i]!, left[k]!))
+					group.push(...left.splice(k, 1));
+			}
+		}
+		out.push(lines.filter(l => group.includes(l)));
+	}
+	return out;
+}
+
 export function splitCrosses(lines: Array<[Point, Point]>): Array<Array<[Point, Point]>> {
 	const straight = lines.every(([a, b]) => a[0] === b[0] || a[1] === b[1]);
 	const pieces = straight ? cutAtJoints(lines) : lines;
@@ -220,8 +241,7 @@ export function splitCrosses(lines: Array<[Point, Point]>): Array<Array<[Point, 
 		keys.forEach(k => ends.set(k, (ends.get(k) ?? 0) + 1));
 		main.push(line);
 	}
-	// 没有十字就照原样画，不多切
-	return later.length ? [main, ...later] : [lines];
+	return later.length ? [...islands(main), ...later] : [lines];
 }
 
 export function planBlock(input: PlanInput): BlockPlan {

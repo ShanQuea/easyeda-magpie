@@ -1,3 +1,5 @@
+import { log } from './log';
+
 export interface ProjectNetlist {
 	/** 嘉立创网表 JSON 原文 */
 	text: string;
@@ -21,7 +23,7 @@ export async function readNetlist(): Promise<ProjectNetlist> {
 	const onPcb = !!await eda.dmt_Pcb.getCurrentPcbInfo().catch(() => undefined);
 	const text = onPcb && lastNetlist?.schematic === schematic.uuid
 		? lastNetlist.text
-		: onPcb ? await onSchematic(schematic, netlistText) : await netlistText();
+		: onPcb ? await onSchematic(schematic, netlistText) : await settledNetlist();
 	if (!text)
 		throw new HostError('empty-netlist');
 	return {
@@ -71,6 +73,56 @@ export async function netlistText(): Promise<string> {
 			lastNetlist = { schematic: schematic.uuid, text };
 	}
 	return text;
+}
+
+/** 刚画的那一块在网表里该是什么样 */
+let drawn: { ready: (netlist: NetlistJson) => boolean | Promise<boolean>; until: number } | undefined;
+const SETTLE_MS = 12_000;
+
+export function expectDrawn(ready: NonNullable<typeof drawn>['ready']): void {
+	drawn = { ready, until: Date.now() + SETTLE_MS };
+}
+
+const numbered = (n: NetlistJson) => Object.values(n.components ?? {}).every(c => !c.props.Designator?.includes('?'));
+
+async function settledNetlist(): Promise<string> {
+	const now = drawn;
+	if (!now || Date.now() > now.until) {
+		drawn = undefined;
+		return netlistText();
+	}
+	let good: NetlistJson | undefined;
+	if (await waitForNetlist(async n => numbered(n) && await now.ready(n) && !!(good = n)))
+		return JSON.stringify(good);
+	// 等不到就是图又改过了，别每次都等
+	drawn = undefined;
+	log('netlist did not settle after drawing a block');
+	return netlistText();
+}
+
+async function touchPage(): Promise<void> {
+	const wire = await Promise.resolve(eda.sch_PrimitiveWire.create([-5000, -5000, -4950, -5000])).catch(() => undefined);
+	if (wire)
+		await eda.sch_PrimitiveWire.delete([wire.getState_PrimitiveId()]).catch(() => false);
+}
+
+export async function refreshEmptyPage(): Promise<void> {
+	if (!(await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, false).catch(() => [undefined])).length)
+		await touchPage();
+}
+
+export async function numberedNetlist(): Promise<string> {
+	if (!await waitForNetlist(numbered)) {
+		const back = (await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid;
+		for (const page of await eda.dmt_Schematic.getCurrentSchematicAllSchematicPagesInfo().catch(() => [])) {
+			await eda.dmt_EditorControl.openDocument(page.uuid);
+			await touchPage();
+		}
+		if (back)
+			await eda.dmt_EditorControl.openDocument(back);
+		log(`netlist had parts without numbers; touched every page${await waitForNetlist(numbered) ? '' : ', still not numbered'}`);
+	}
+	return netlistText();
 }
 
 export async function waitForNetlist(ready: (netlist: NetlistJson) => boolean | Promise<boolean>): Promise<boolean> {

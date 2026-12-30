@@ -1,6 +1,6 @@
 import type { Rect } from './sheet-fit';
 import { describe, expect, it } from 'vitest';
-import { dimensions, inside, insideFrame, planFit, sizeOf } from './sheet-fit';
+import { dimensions, inside, insideFrame, pinnedFit, planFit, sizeOf } from './sheet-fit';
 
 const A4: Rect = [0, 0, ...dimensions('A4', [0, 0, 2, 1])];
 
@@ -40,5 +40,12 @@ describe('图纸尺寸', () => {
 		const a2: Rect = [0, 0, ...dimensions('A2', A4)];
 		const blocks: Rect[] = [[50, a2[3] - 600, 700, a2[3] - 50]];
 		expect(planFit(blocks, a2)!.size).toBe('A4');
+	});
+
+	it('框挪不动时只改大小：往右往上装得下就挑最小一档，左下角外面的装不下', () => {
+		expect(pinnedFit([[50, 400, 700, 780]], A4)).toBe('A4');
+		expect(pinnedFit([[10, 400, 250, A4[3] - 5]], A4)).toBe('A4');
+		expect(pinnedFit([[50, 400, 700, 1000]], A4)).toBe('A3');
+		expect(pinnedFit([[160, -715, 901, 1]], A4)).toBeUndefined();
 	});
 });

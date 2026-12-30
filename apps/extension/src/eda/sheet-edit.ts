@@ -2,10 +2,10 @@ import type { NetlistJson } from './netlist';
 import { drawings, findPin, missing, netFlags, netLabels, obstacles, partsByRef, placePart, polylines, verify } from './draw';
 import { forgetPages, openPageOf } from './locate';
 import { modifyComponent } from './modify';
-import { netlistText, partIn } from './netlist';
+import { netlistText, partIn, refreshEmptyPage } from './netlist';
 import { removeConfirmed } from './remove';
 import { resizeSheet, sheetBox, shiftSheet } from './sheet';
-import { insideFrame, planFit } from './sheet-fit';
+import { insideFrame, pinnedFit, planFit, sizeOf } from './sheet-fit';
 
 type Point = [number, number];
 type Segment = [Point, Point];
@@ -156,6 +156,13 @@ async function fitSheet(manual: (size: string) => string): Promise<string> {
 	if (!box)
 		throw new Error('这页没有图纸框');
 	const content = [...await obstacles('', 0), ...await drawings(0)];
+	// 图纸框多半挪不动，先看只改大小够不够
+	const pinned = content.length ? pinnedFit(content, box) : undefined;
+	if (pinned && await resizeSheet(pinned)) {
+		const resized = await sheetBox();
+		if (resized && insideFrame(content, resized))
+			return pinned;
+	}
 	const plan = planFit(content, box);
 	if (!plan)
 		throw new Error(`这页的东西比 A0 还大，放不进一张图纸，拆到别的页去（move_part）`);
@@ -170,8 +177,12 @@ async function fitSheet(manual: (size: string) => string): Promise<string> {
 	const actual = await sheetBox();
 	if (!actual)
 		throw new Error('移动后读不到图纸框，无法判断内容位置');
-	if (!insideFrame(content, actual))
-		throw new Error(`已改成 ${plan.size}，但图纸框挪不过去，还有东西在框外。请用户把图纸框拖过去罩住所有内容`);
+	if (!insideFrame(content, actual)) {
+		const before = sizeOf(box);
+		if (before)
+			await resizeSheet(before);
+		throw new Error('图纸框挪不动，改大小也罩不住框外的东西，尺寸已改回原样。把框外那几块的器件删掉，用 draw_block 重画，会自己落到框里');
+	}
 	return `${plan.size}，图纸框已挪到罩住所有内容`;
 }
 
@@ -207,33 +218,31 @@ function onSegment([x, y]: Point, [[x1, y1], [x2, y2]]: Segment): boolean {
 }
 
 export async function deleteParts(refs: string[]): Promise<{ deleted: string[]; missing: string[] }> {
-	const deleted: string[] = [];
 	const lost: string[] = [];
-	/** 嘉立创删不掉的（重试过） */
-	const failed: string[] = [];
-	const remains = new Map<string, Remains>();
-	for (const ref of refs) {
-		if (!await openPageOf(ref) && !(await partsByRef(ref)).length) {
-			lost.push(ref);
-			continue;
-		}
-		const parts = await partsByRef(ref);
+	const going = new Set(refs);
+	const pages = new Map<string, { ids: Map<string, string[]>; dead: Remains; shared: Set<string> }>();
+	for (const ref of going) {
+		const parts = await openPageOf(ref) ? await partsByRef(ref) : [];
 		if (!parts.length) {
 			lost.push(ref);
 			continue;
 		}
 		const page = (await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid ?? '';
-		const dead = remains.get(page) ?? { pins: [], boxes: [] };
-		remains.set(page, dead);
+		const at = pages.get(page) ?? { ids: new Map<string, string[]>(), dead: { pins: [], boxes: [] }, shared: await sharedPins(going) };
+		pages.set(page, at);
+		at.ids.set(ref, parts.map(p => p.getState_PrimitiveId()));
+		const pins: string[] = [];
 		for (const part of parts) {
-			for (const pin of await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(part.getState_PrimitiveId()) ?? [])
-				dead.pins.push([pin.getState_X(), pin.getState_Y()]);
-			const box = await eda.sch_Primitive.getPrimitivesBBox([part.getState_PrimitiveId()]).catch(() => undefined);
+			for (const pin of await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(part.getState_PrimitiveId()) ?? []) {
+				const point: Point = [pin.getState_X(), pin.getState_Y()];
+				at.dead.pins.push(point);
+				if (at.shared.has(String(point)))
+					pins.push(pin.getState_PinNumber());
+			}
+			const box = await boxOf(part.getState_PrimitiveId());
 			if (box)
-				dead.boxes.push([box.minX, box.minY, box.maxX, box.maxY]);
+				at.dead.boxes.push(box);
 		}
-		const netlist = JSON.parse(await netlistText() || '{}') as NetlistJson;
-		const pins = Object.entries(partIn(netlist, ref)?.pinInfoMap ?? {}).filter(([, p]) => p.net).map(([n]) => n);
 		for (const number of pins) {
 			try {
 				await disconnectPin(ref, number);
@@ -242,17 +251,18 @@ export async function deleteParts(refs: string[]): Promise<{ deleted: string[]; 
 				// 叠放、直连别的脚的清不了，删件就行
 			}
 		}
-		const left = await removeConfirmed(eda.sch_PrimitiveComponent, (await partsByRef(ref)).map(p => p.getState_PrimitiveId()), async () => (await partsByRef(ref)).map(p => p.getState_PrimitiveId()), ref);
-		if (left.length) {
-			failed.push(ref);
-			continue;
-		}
-		deleted.push(ref);
 	}
-	for (const [page, dead] of remains) {
+	const deleted: string[] = [];
+	/** 嘉立创删不掉的（重试过） */
+	const failed: string[] = [];
+	for (const [page, { ids, dead }] of pages) {
 		if (page && (await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => undefined))?.uuid !== page)
 			await eda.dmt_EditorControl.openDocument(page);
+		const left = new Set(await removeConfirmed(eda.sch_PrimitiveComponent, [...ids.values()].flat(), () => eda.sch_PrimitiveComponent.getAllPrimitiveId(undefined, false), '器件'));
+		for (const [ref, own] of ids)
+			(own.some(id => left.has(id)) ? failed : deleted).push(ref);
 		await sweep(dead);
+		await refreshEmptyPage();
 	}
 	forgetPages();
 	if (deleted.length)
@@ -260,6 +270,46 @@ export async function deleteParts(refs: string[]): Promise<{ deleted: string[]; 
 	if (failed.length)
 		throw new Error(`${failed.join('、')} 删不掉（重试过）${deleted.length ? `；${deleted.join('、')} 已删掉` : ''}`);
 	return { deleted, missing: lost };
+}
+
+async function sharedPins(going: Set<string>): Promise<Set<string>> {
+	const dead: Point[] = [];
+	const live: Point[] = [];
+	for (const part of await eda.sch_PrimitiveComponent.getAll('part' as ESCH_PrimitiveComponentType, false)) {
+		const side = going.has(part.getState_Designator() ?? '') ? dead : live;
+		for (const p of await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(part.getState_PrimitiveId()) ?? [])
+			side.push([p.getState_X(), p.getState_Y()]);
+	}
+	const out = new Set<string>();
+	for (const group of wireGroups(await eda.sch_PrimitiveWire.getAll())) {
+		const segs = group.flatMap(segmentsOf);
+		const on = (p: Point) => segs.some(s => onSegment(p, s));
+		if (live.some(on))
+			dead.filter(on).forEach(p => out.add(String(p)));
+	}
+	return out;
+}
+
+/** 线按连通分串 */
+function wireGroups(wires: ISCH_PrimitiveWire[]): ISCH_PrimitiveWire[][] {
+	const groups: ISCH_PrimitiveWire[][] = [];
+	const seen = new Set<ISCH_PrimitiveWire>();
+	for (const w of wires) {
+		if (seen.has(w))
+			continue;
+		const group = [w];
+		seen.add(w);
+		for (let i = 0; i < group.length; i++) {
+			for (const v of wires) {
+				if (!seen.has(v) && joined(group[i]!, v)) {
+					seen.add(v);
+					group.push(v);
+				}
+			}
+		}
+		groups.push(group);
+	}
+	return groups;
 }
 
 type Box = [number, number, number, number];
@@ -282,23 +332,7 @@ export async function sweep(dead: Remains): Promise<void> {
 		|| segs.some(s => s.some(p => dead.boxes.some(b => within(p, b))));
 
 	// 1. 线按连通分串
-	const groups: ISCH_PrimitiveWire[][] = [];
-	const seen = new Set<ISCH_PrimitiveWire>();
-	for (const w of wires) {
-		if (seen.has(w))
-			continue;
-		const group = [w];
-		seen.add(w);
-		for (let i = 0; i < group.length; i++) {
-			for (const v of wires) {
-				if (!seen.has(v) && joined(group[i]!, v)) {
-					seen.add(v);
-					group.push(v);
-				}
-			}
-		}
-		groups.push(group);
-	}
+	const groups = wireGroups(wires);
 	const doomedWires = new Set<ISCH_PrimitiveWire>();
 	for (const group of groups) {
 		const segs = group.flatMap(segmentsOf);

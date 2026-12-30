@@ -2,7 +2,7 @@ import type { CopperLayerCount, PartMove, RoutingDraft } from '@jlc-magpie/agent
 import type { NetlistJson } from './netlist';
 import JSZip from 'jszip';
 import { log, timed } from './log';
-import { netlistText, openSchematic } from './netlist';
+import { numberedNetlist, openSchematic } from './netlist';
 import { forgetProject } from './project';
 import { removeConfirmed } from './remove';
 
@@ -204,7 +204,7 @@ export async function updatePcb(): Promise<{ parts: number }> {
 	const schematic = await eda.dmt_Schematic.getCurrentSchematicInfo();
 	if (!schematic?.uuid || await boardPcb() !== target)
 		throw new Error('无法确认要同步的原理图 / Cannot identify the source schematic');
-	const text = await timed('read schematic before PCB import', netlistText(), 30_000);
+	const text = await timed('read schematic before PCB import', numberedNetlist(), 60_000);
 	const netlist = text ? JSON.parse(text.replace(/^\uFEFF/, '')) as NetlistJson : undefined;
 	if (!netlist?.components)
 		throw new Error('无法读取要同步的原理图网表 / Cannot read the source schematic netlist');
@@ -400,7 +400,7 @@ export async function deleteTracks(items: Array<{ id: string; net?: string }>): 
 	});
 }
 
-export async function deleteCopper(filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean }): Promise<{ tracks: number; vias: number; keepouts?: number }> {
+export async function deleteCopper(filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean; pours?: boolean }): Promise<{ tracks: number; vias: number; keepouts?: number }> {
 	return editCopper(async () => {
 		const inBox = (x: number, y: number) => !filter.box || (x >= filter.box[0] && x <= filter.box[2] && y >= filter.box[1] && y <= filter.box[3]);
 		const crosses = (x1: number, y1: number, x2: number, y2: number) => {
@@ -429,7 +429,11 @@ export async function deleteCopper(filter: { nets?: string[]; box?: [number, num
 		];
 		if (left.length)
 			throw new Error(`${left.length}/${lines.length + vias.length + regions.length} 个走线/过孔/禁止区删不掉（重试过）`);
-		const pours = await eda.pcb_PrimitivePour.getAll().catch(() => []);
+		const sheets = await eda.pcb_PrimitivePour.getAll().catch(() => []);
+		const gone = filter.pours && filter.nets?.length ? sheets.filter(p => ofNet(p.getState_Net())) : [];
+		if (gone.length && !await eda.pcb_PrimitivePour.delete(gone).catch(() => false))
+			throw new Error('铺的铜删不掉');
+		const pours = sheets.filter(p => !gone.includes(p));
 		if (pours.length)
 			await rebuild(pours as never);
 		log(`deleted ${lines.length} tracks, ${vias.length} vias, ${regions.length} keepouts`);

@@ -46,6 +46,15 @@ export function insideFrame(rects: Rect[], box: Rect): boolean {
 		&& rect[2] <= box[2] + tolerance && rect[3] <= box[3] + tolerance);
 }
 
+export function pinnedFit(rects: Rect[], like: Rect): string | undefined {
+	return SHEET_SIZES.find((size) => {
+		if (sizeOf(like) === size && insideFrame(rects, like) && rects.every(r => !overlaps(r, usable(like).titleBlock)))
+			return true;
+		const [w, h] = dimensions(size, like);
+		return inside(rects, [like[0], like[1], like[0] + w, like[1] + h]);
+	});
+}
+
 export function planFit(rects: Rect[], like: Rect): { size: string; box: Rect } | undefined {
 	if (!rects.length)
 		return { size: SHEET_SIZES[0], box: like };

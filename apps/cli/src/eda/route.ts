@@ -1,3 +1,4 @@
+import type { RouteOptions } from '@jlc-magpie/agent';
 import type { RouteOutput, RouteTask } from '@jlc-magpie/router';
 import process from 'node:process';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -10,24 +11,31 @@ export const isRouteWorker = !isMainThread && !!(workerData as Job | undefined)?
 
 let current: Worker | undefined;
 
-export function route(task: RouteTask, options: { timeout?: number }, log: (line: string) => void): Promise<{ out?: RouteOutput; error?: string }> {
-	void current?.terminate();
+export function route(task: RouteTask, options: RouteOptions, log: (line: string) => void): Promise<{ out?: RouteOutput; error?: string }> {
+	if (options.signal?.aborted)
+		return Promise.resolve({ error: 'stopped' });
+	if (!options.beside)
+		void current?.terminate();
 	const timeout = options.timeout ?? (Number(process.env.MAGPIE_ROUTE_TIMEOUT) * 1000 || undefined);
 	const url = new URL(import.meta.url);
 	const job = { workerData: { jlcMagpieRoute: task, timeout } satisfies Job };
 	const worker = url.pathname.endsWith('.ts')
 		? new Worker(`import(${JSON.stringify(import.meta.resolve('tsx/esm/api'))}).then(tsx => tsx.register()).then(() => import(${JSON.stringify(url.href)}))`, { ...job, eval: true })
 		: new Worker(url, job);
-	current = worker;
+	if (!options.beside)
+		current = worker;
 	log(`routing ${task.nets.length} nets`);
 	return new Promise((resolve) => {
 		let phase = '';
-		const finish = (result: { out?: RouteOutput; error?: string }) => {
+		const stop = () => finish({ error: 'stopped' });
+		function finish(result: { out?: RouteOutput; error?: string }) {
 			if (current === worker)
 				current = undefined;
 			void worker.terminate();
+			options.signal?.removeEventListener('abort', stop);
 			resolve(result);
 		};
+		options.signal?.addEventListener('abort', stop, { once: true });
 		worker.on('message', (m: Message) => {
 			if (m.type === 'done') {
 				log(m.out ? 'routing finished' : `routing failed: ${m.error}`);
