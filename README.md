@@ -190,4 +190,4 @@ DeepSeek 走官方接口，另外三家走第三方兼容接口。想换一家�
 
 ## 许可证
 
-[MIT](./LICENSE)。第三方内容见 [NOTICE](./NOTICE.md)。灵鹊是独立项目，不是嘉立创官方产品。
+[MIT](./LICENSE)。第三方内容见 [NOTICE](./NOTICE.md)。
