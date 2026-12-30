@@ -388,14 +388,14 @@
 			},
 			"anyPin": [
 				"i2c",
-				"pwm",
-				"spi"
+				"pwm"
 			],
 			"internalPullup": true,
 			"pins": [
 				{
 					"net": "GPIO0",
-					"gpio": 0
+					"gpio": 0,
+					"spi": "MISO0"
 				},
 				{
 					"net": "GPIO1",
@@ -403,15 +403,18 @@
 				},
 				{
 					"net": "GPIO2",
-					"gpio": 2
+					"gpio": 2,
+					"spi": "SCK0"
 				},
 				{
 					"net": "GPIO3",
-					"gpio": 3
+					"gpio": 3,
+					"spi": "MOSI0"
 				},
 				{
 					"net": "GPIO4",
-					"gpio": 4
+					"gpio": 4,
+					"spi": "MISO0"
 				},
 				{
 					"net": "GPIO5",
@@ -419,15 +422,18 @@
 				},
 				{
 					"net": "GPIO6",
-					"gpio": 6
+					"gpio": 6,
+					"spi": "SCK0"
 				},
 				{
 					"net": "GPIO7",
-					"gpio": 7
+					"gpio": 7,
+					"spi": "MOSI0"
 				},
 				{
 					"net": "GPIO8",
-					"gpio": 8
+					"gpio": 8,
+					"spi": "MISO1"
 				},
 				{
 					"net": "GPIO9",
@@ -435,15 +441,18 @@
 				},
 				{
 					"net": "GPIO10",
-					"gpio": 10
+					"gpio": 10,
+					"spi": "SCK1"
 				},
 				{
 					"net": "GPIO11",
-					"gpio": 11
+					"gpio": 11,
+					"spi": "MOSI1"
 				},
 				{
 					"net": "GPIO12",
-					"gpio": 12
+					"gpio": 12,
+					"spi": "MISO1"
 				},
 				{
 					"net": "GPIO13",
@@ -451,15 +460,18 @@
 				},
 				{
 					"net": "GPIO14",
-					"gpio": 14
+					"gpio": 14,
+					"spi": "SCK1"
 				},
 				{
 					"net": "GPIO15",
-					"gpio": 15
+					"gpio": 15,
+					"spi": "MOSI1"
 				},
 				{
 					"net": "GPIO16",
-					"gpio": 16
+					"gpio": 16,
+					"spi": "MISO0"
 				},
 				{
 					"net": "GPIO17",
@@ -467,15 +479,18 @@
 				},
 				{
 					"net": "GPIO18",
-					"gpio": 18
+					"gpio": 18,
+					"spi": "SCK0"
 				},
 				{
 					"net": "GPIO19",
-					"gpio": 19
+					"gpio": 19,
+					"spi": "MOSI0"
 				},
 				{
 					"net": "GPIO20",
-					"gpio": 20
+					"gpio": 20,
+					"spi": "MISO0"
 				},
 				{
 					"net": "GPIO21",
@@ -483,15 +498,18 @@
 				},
 				{
 					"net": "GPIO22",
-					"gpio": 22
+					"gpio": 22,
+					"spi": "SCK0"
 				},
 				{
 					"net": "GPIO23",
-					"gpio": 23
+					"gpio": 23,
+					"spi": "MOSI0"
 				},
 				{
 					"net": "GPIO24",
-					"gpio": 24
+					"gpio": 24,
+					"spi": "MISO1"
 				},
 				{
 					"net": "GPIO25",
@@ -502,21 +520,24 @@
 					"gpio": 26,
 					"caps": [
 						"adc"
-					]
+					],
+					"spi": "SCK1"
 				},
 				{
 					"net": "GPIO27",
 					"gpio": 27,
 					"caps": [
 						"adc"
-					]
+					],
+					"spi": "MOSI1"
 				},
 				{
 					"net": "GPIO28",
 					"gpio": 28,
 					"caps": [
 						"adc"
-					]
+					],
+					"spi": "MISO1"
 				},
 				{
 					"net": "GPIO29",

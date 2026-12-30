@@ -1,0 +1,124 @@
+{
+	"id": "sensor.as5600",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "磁编码器 AS5600（无限旋钮）",
+		"en": "AS5600 magnetic angle sensor (endless knob)"
+	},
+	"summary": {
+		"zh": "旋钮上粘一颗小磁铁，芯片隔空读出转到几度，没有触点、拧不坏",
+		"en": "Glue a small magnet to a knob and the chip reads its angle through the air; no contacts to wear out"
+	},
+	"tags": [
+		"as5600",
+		"编码器",
+		"旋钮",
+		"角度",
+		"磁铁",
+		"无刷电机",
+		"传感器",
+		"i2c"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C499458",
+			"role": {
+				"zh": "AS5600 磁角度传感器",
+				"en": "AS5600 magnetic angle sensor"
+			},
+			"pins": {
+				"VDD5V|1": "VDD",
+				"VDD3V3|2": "VDD",
+				"GND|4": "GND",
+				"SDA|6": "SDA",
+				"SCL|7": "SCL",
+				"DIR|8": "GND"
+			},
+			"noConnect": [
+				"OUT",
+				"PGO"
+			]
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VDD": {
+			"kind": "power-in",
+			"net": "VDD",
+			"voltage": [
+				3.0,
+				3.6
+			],
+			"current": 0.007
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"I2C": {
+			"kind": "signal",
+			"protocol": "i2c",
+			"direction": "bidir",
+			"nets": {
+				"SDA": "SDA",
+				"SCL": "SCL"
+			},
+			"supply": "VDD",
+			"address": [
+				54
+			],
+			"maxInput": {
+				"above": 0.3
+			}
+		}
+	},
+	"place": {
+		"reach": true
+	},
+	"notes": [
+		{
+			"zh": "要另买一颗径向充磁的圆磁铁（直径 6mm 常见），圆心对准芯片中心，离芯片 0.5～3mm",
+			"en": "Needs a diametrically magnetised round magnet (6 mm is common) centred over the chip, 0.5–3 mm above it"
+		},
+		{
+			"zh": "普通磁铁（两面是南北极的）读不出角度",
+			"en": "An ordinary magnet with poles on its faces will not work"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID}_last = -1\n\ndef {ID}_deg():\n    # 转到几度，0~360\n    d = i2c.readfrom_mem(0x36, 0x0C, 2)\n    return ((d[0] & 0x0F) << 8 | d[1]) * 360 / 4096",
+			"loop": "deg = {ID}_deg()\nif abs(deg - {ID}_last) > 2:\n    {ID}_last = deg\n    print('{ID}', round(deg))"
+		},
+		"arduino": {
+			"globals": "float {ID}_last = -10;\n\n// 转到几度，0~360\nfloat {ID}_deg() {\n  Wire.beginTransmission(0x36);\n  Wire.write(0x0C);\n  Wire.endTransmission(false);\n  Wire.requestFrom(0x36, 2);\n  int v = (Wire.read() & 0x0F) << 8;\n  v |= Wire.read();\n  return v * 360.0 / 4096;\n}",
+			"loop": "float {ID}_now = {ID}_deg();\nif (fabs({ID}_now - {ID}_last) > 2) {\n  {ID}_last = {ID}_now;\n  Serial.print(F(\"{ID} \"));\n  Serial.println({ID}_now, 0);\n}"
+		}
+	},
+	"sim": {
+		"model": "as5600"
+	}
+}

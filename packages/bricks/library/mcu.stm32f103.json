@@ -1,0 +1,601 @@
+{
+	"id": "mcu.stm32f103",
+	"version": "0.1.0",
+	"category": "mcu",
+	"status": "community",
+	"name": {
+		"zh": "STM32F103 主控（教程多，插 USB 就能烧）",
+		"en": "STM32F103 MCU (the classic, uploads over USB)"
+	},
+	"summary": {
+		"zh": "经典的 STM32，教程多、脚多够用；板上带 USB 转串口，一根线就能烧程序，程序用 Arduino 写",
+		"en": "The classic STM32 with many tutorials and plenty of pins; USB serial on board so one cable uploads, programmed in Arduino"
+	},
+	"tags": [
+		"stm32",
+		"stm32f103",
+		"f103",
+		"c8t6",
+		"蓝丸",
+		"bluepill",
+		"主控",
+		"单片机",
+		"arm",
+		"arduino"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C8734",
+			"role": {
+				"zh": "STM32F103C8T6（72MHz、64KB Flash、20KB 内存）",
+				"en": "STM32F103C8T6 (72 MHz, 64 KB flash, 20 KB RAM)"
+			},
+			"pins": {
+				"1": "3V3",
+				"9": "3V3",
+				"24": "3V3",
+				"36": "3V3",
+				"48": "3V3",
+				"8": "GND",
+				"23": "GND",
+				"35": "GND",
+				"47": "GND",
+				"7": "NRST",
+				"44": "BOOT0",
+				"20": "BOOT1",
+				"34": "SWDIO",
+				"37": "SWCLK",
+				"5": "OSC_IN",
+				"6": "OSC_OUT",
+				"10": "PA0",
+				"11": "PA1",
+				"12": "PA2",
+				"13": "PA3",
+				"14": "PA4",
+				"15": "PA5",
+				"16": "PA6",
+				"17": "PA7",
+				"18": "PB0",
+				"19": "PB1",
+				"21": "PB10",
+				"22": "PB11",
+				"25": "PB12",
+				"26": "PB13",
+				"27": "PB14",
+				"28": "PB15",
+				"29": "PA8",
+				"30": "PA9",
+				"31": "PA10",
+				"32": "PA11",
+				"33": "PA12",
+				"38": "PA15",
+				"39": "PB3",
+				"40": "PB4",
+				"41": "PB5",
+				"42": "PB6",
+				"43": "PB7",
+				"45": "PB8",
+				"46": "PB9"
+			},
+			"noConnect": [
+				"2",
+				"3",
+				"4"
+			]
+		},
+		{
+			"key": "Y1",
+			"lcsc": "C2682774",
+			"value": "8MHz",
+			"role": {
+				"zh": "8MHz 晶振，倍频到 72MHz",
+				"en": "8 MHz crystal, multiplied to 72 MHz"
+			},
+			"pins": {
+				"1": "OSC_IN",
+				"3": "OSC_OUT",
+				"2": "GND",
+				"4": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1570",
+			"value": "30pF",
+			"role": {
+				"zh": "晶振负载电容",
+				"en": "Crystal load capacitor"
+			},
+			"pins": {
+				"1": "OSC_IN",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C1570",
+			"value": "30pF",
+			"role": {
+				"zh": "晶振负载电容",
+				"en": "Crystal load capacitor"
+			},
+			"pins": {
+				"1": "OSC_OUT",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "U2",
+			"lcsc": "C2977777",
+			"role": {
+				"zh": "CH340N：USB 转串口，插线就能烧程序",
+				"en": "CH340N USB to serial for uploading"
+			},
+			"pins": {
+				"UD+|1": "USB_DP",
+				"UD-|2": "USB_DM",
+				"GND|3": "GND",
+				"RTS#|RTS|4": "RTS",
+				"VCC|5": "3V3",
+				"TXD|6": "PA10",
+				"RXD|7": "PA9",
+				"V3|8": "3V3"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦，贴着芯片的供电脚",
+				"en": "Decoupling next to a supply pin"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C4",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦，贴着芯片的供电脚",
+				"en": "Decoupling next to a supply pin"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C5",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦，贴着芯片的供电脚",
+				"en": "Decoupling next to a supply pin"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C6",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "CH340 去耦",
+				"en": "CH340 decoupling"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C7",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "电源储能",
+				"en": "Bulk capacitor"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C8",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "自动复位：电脑开始烧录时给复位脚一个脉冲",
+				"en": "Auto reset pulse when an upload starts"
+			},
+			"pins": {
+				"1": "RTS",
+				"2": "RST_P"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "自动复位限流",
+				"en": "Limits the reset pulse current"
+			},
+			"pins": {
+				"1": "RST_P",
+				"2": "NRST"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "复位上拉",
+				"en": "Reset pull-up"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "NRST"
+			}
+		},
+		{
+			"key": "R3",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "BOOT0 下拉：平时从自己的程序启动",
+				"en": "BOOT0 pull-down: normally run the user program"
+			},
+			"pins": {
+				"1": "BOOT0",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R4",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "BOOT1 下拉：下载模式要它是低",
+				"en": "BOOT1 pull-down, needed by the download mode"
+			},
+			"pins": {
+				"1": "BOOT1",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "SW1",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "BOOT 键：烧程序时按住它",
+				"en": "BOOT button: hold it while uploading"
+			},
+			"pins": {
+				"1": "3V3",
+				"4": "BOOT0"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		},
+		{
+			"key": "SW2",
+			"lcsc": "C318884",
+			"role": {
+				"zh": "复位键",
+				"en": "Reset button"
+			},
+			"pins": {
+				"1": "NRST",
+				"4": "GND"
+			},
+			"noConnect": [
+				"2",
+				"3"
+			]
+		},
+		{
+			"key": "J1",
+			"lcsc": "C2691448",
+			"role": {
+				"zh": "调试口：接 ST-Link（3V3、SWDIO、SWCLK、GND），不用可以不焊",
+				"en": "Debug header for an ST-Link (3V3, SWDIO, SWCLK, GND), optional"
+			},
+			"pins": {
+				"1": "3V3",
+				"2": "SWDIO",
+				"3": "SWCLK",
+				"4": "GND"
+			}
+		}
+	],
+	"ports": {
+		"3V3": {
+			"kind": "power-in",
+			"net": "3V3",
+			"voltage": [
+				3.0,
+				3.6
+			],
+			"current": 0.08
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"USB": {
+			"kind": "signal",
+			"protocol": "usb",
+			"direction": "bidir",
+			"nets": {
+				"DP": "USB_DP",
+				"DN": "USB_DM"
+			},
+			"optional": true,
+			"label": {
+				"zh": "USB 烧程序、看串口",
+				"en": "USB for uploading and serial"
+			}
+		},
+		"GPIO": {
+			"kind": "gpio-pool",
+			"supply": "3V3",
+			"vih": {
+				"ratio": 0.7
+			},
+			"maxInput": {
+				"above": 0.3
+			},
+			"internalPullup": true,
+			"pins": [
+				{
+					"net": "PA0",
+					"gpio": 0,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA1",
+					"gpio": 1,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA4",
+					"gpio": 4,
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PA5",
+					"gpio": 5,
+					"spi": "SCK1",
+					"caps": [
+						"adc"
+					]
+				},
+				{
+					"net": "PA6",
+					"gpio": 6,
+					"spi": "MISO1",
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA7",
+					"gpio": 7,
+					"spi": "MOSI1",
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PB0",
+					"gpio": 16,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PB1",
+					"gpio": 17,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PB7",
+					"gpio": 23,
+					"caps": [
+						"i2c",
+						"pwm"
+					]
+				},
+				{
+					"net": "PB6",
+					"gpio": 22,
+					"caps": [
+						"i2c",
+						"pwm"
+					]
+				},
+				{
+					"net": "PB12",
+					"gpio": 28
+				},
+				{
+					"net": "PB13",
+					"gpio": 29,
+					"spi": "SCK2"
+				},
+				{
+					"net": "PB14",
+					"gpio": 30,
+					"spi": "MISO2"
+				},
+				{
+					"net": "PB15",
+					"gpio": 31,
+					"spi": "MOSI2"
+				},
+				{
+					"net": "PA8",
+					"gpio": 8,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "PB5",
+					"gpio": 21
+				},
+				{
+					"net": "PB8",
+					"gpio": 24,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "PB9",
+					"gpio": 25,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "PB10",
+					"gpio": 26
+				},
+				{
+					"net": "PB11",
+					"gpio": 27
+				},
+				{
+					"net": "PA2",
+					"gpio": 2,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA3",
+					"gpio": 3,
+					"caps": [
+						"adc",
+						"pwm"
+					]
+				},
+				{
+					"net": "PA11",
+					"gpio": 11,
+					"caps": [
+						"pwm"
+					]
+				},
+				{
+					"net": "PA12",
+					"gpio": 12
+				},
+				{
+					"net": "PA15",
+					"gpio": 15,
+					"avoid": {
+						"zh": "默认是调试脚，程序里用它会多走一步",
+						"en": "A debug pin by default"
+					}
+				},
+				{
+					"net": "PB3",
+					"gpio": 19,
+					"avoid": {
+						"zh": "默认是调试脚，程序里用它会多走一步",
+						"en": "A debug pin by default"
+					}
+				},
+				{
+					"net": "PB4",
+					"gpio": 20,
+					"avoid": {
+						"zh": "默认是调试脚，程序里用它会多走一步",
+						"en": "A debug pin by default"
+					}
+				},
+				{
+					"net": "PA9",
+					"gpio": 9,
+					"caps": [
+						"uart"
+					],
+					"avoid": {
+						"zh": "接着 USB 串口，烧程序、打印都要用",
+						"en": "Wired to the USB serial chip for uploading and prints"
+					}
+				},
+				{
+					"net": "PA10",
+					"gpio": 10,
+					"caps": [
+						"uart"
+					],
+					"avoid": {
+						"zh": "接着 USB 串口，烧程序要用",
+						"en": "Wired to the USB serial chip for uploading"
+					}
+				}
+			]
+		}
+	},
+	"notes": [
+		{
+			"zh": "烧程序：插上 USB，按住 BOOT 键再开始烧，进度条动了就能松手",
+			"en": "To upload: plug in USB, hold BOOT, start the upload, and let go once the progress bar moves"
+		},
+		{
+			"zh": "晶振和两个负载电容紧贴芯片，走线短",
+			"en": "Keep the crystal and its two capacitors next to the chip"
+		},
+		{
+			"zh": "I2C 用 PB7（SDA）、PB6（SCL）；能读模拟量的只有 PA0 到 PA7、PB0、PB1",
+			"en": "I2C is on PB7 (SDA) and PB6 (SCL); analog inputs are PA0 to PA7, PB0 and PB1 only"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-30），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-30); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"arduino": {
+			"setup": "Serial.begin(115200);  // PA9 发、PA10 收，接着板上的 USB 串口",
+			"loop": "delay(20);"
+		}
+	},
+	"sim": {
+		"model": "stm32f103",
+		"params": {
+			"clock": 8000000
+		}
+	}
+}

@@ -1,0 +1,239 @@
+{
+	"id": "display.tft-spi-header",
+	"version": "0.1.0",
+	"category": "display",
+	"status": "community",
+	"name": {
+		"zh": "彩屏接口（1.54 寸 240×240）",
+		"en": "Colour display header (1.54\" 240×240)"
+	},
+	"summary": {
+		"zh": "插一块常见的 8 针彩屏，能显示彩色画面，比 OLED 大、颜色多",
+		"en": "Socket for the common 8-pin SPI colour display; bigger and more colourful than an OLED"
+	},
+	"tags": [
+		"tft",
+		"lcd",
+		"st7789",
+		"彩屏",
+		"彩色",
+		"显示屏",
+		"屏幕",
+		"spi"
+	],
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C46595973",
+			"role": {
+				"zh": "1×8 排母（2.54mm），彩屏模块插在这里",
+				"en": "1x8 2.54 mm socket for the display module"
+			},
+			"pins": {
+				"1": "GND",
+				"2": "VCC",
+				"3": "SCK",
+				"4": "MOSI",
+				"5": "RST",
+				"6": "DC",
+				"7": "CS",
+				"8": "BL"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "复位上拉：上电后屏幕自己复位，不占主控的脚",
+				"en": "Reset pull-up: the display resets itself at power-up without an MCU pin"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "RST"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "复位延时：等电源稳了再启动",
+				"en": "Reset delay until the supply settles"
+			},
+			"pins": {
+				"1": "RST",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "背光上拉：不接主控时背光常亮",
+				"en": "Backlight pull-up: stays lit when no MCU pin drives it"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "BL"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C15850",
+			"value": "10uF",
+			"role": {
+				"zh": "背光和屏幕的储能",
+				"en": "Bulk capacitor for the backlight and panel"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				3.0,
+				3.6
+			],
+			"current": 0.08,
+			"label": {
+				"zh": "背光全亮约 60mA",
+				"en": "About 60 mA with the backlight on"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"SPI": {
+			"kind": "signal",
+			"protocol": "spi",
+			"direction": "in",
+			"nets": {
+				"SCK": "SCK",
+				"MOSI": "MOSI"
+			},
+			"supply": "VCC",
+			"vih": 2.4,
+			"maxInput": 3.6,
+			"label": {
+				"zh": "时钟和数据（模块上印的是 SCL、SDA）",
+				"en": "Clock and data (printed SCL and SDA on the module)"
+			}
+		},
+		"DC": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "in",
+			"nets": {
+				"IO": "DC"
+			},
+			"supply": "VCC",
+			"vih": 2.4,
+			"maxInput": 3.6,
+			"label": {
+				"zh": "区分命令和画面数据",
+				"en": "Tells commands from pixels"
+			}
+		},
+		"CS": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "in",
+			"nets": {
+				"IO": "CS"
+			},
+			"supply": "VCC",
+			"vih": 2.4,
+			"maxInput": 3.6,
+			"label": {
+				"zh": "片选",
+				"en": "Chip select"
+			}
+		},
+		"BL": {
+			"kind": "signal",
+			"protocol": "pwm",
+			"direction": "in",
+			"nets": {
+				"IO": "BL"
+			},
+			"supply": "VCC",
+			"vih": 2.4,
+			"maxInput": 3.6,
+			"optional": true,
+			"label": {
+				"zh": "调背光亮度，不接就常亮",
+				"en": "Backlight brightness; always on when left open"
+			}
+		}
+	},
+	"place": {
+		"cover": {
+			"part": "J1",
+			"width": 32,
+			"height": 44,
+			"above": 2.5
+		}
+	},
+	"notes": [
+		{
+			"zh": "排针顺序是 GND、VCC、SCL、SDA、RES、DC、CS、BLK，买屏时核对模块丝印；上面的 SCL、SDA 是 SPI，不是 I2C",
+			"en": "Pin order is GND, VCC, SCL, SDA, RES, DC, CS, BLK; check the module before buying. SCL and SDA here are SPI, not I2C"
+		},
+		{
+			"zh": "驱动芯片按 ST7789、240×240 写的程序；换成 1.8 寸 ST7735 之类要改分辨率和初始化",
+			"en": "The program is for an ST7789 at 240×240; another panel such as a 1.8\" ST7735 needs its own size and setup"
+		},
+		{
+			"zh": "屏幕的信号脚只能承受 3.3V，配 3.3V 的主控",
+			"en": "The signal pins take 3.3 V only, so use a 3.3 V MCU"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time",
+				"import framebuf",
+				"import struct"
+			],
+			"setup": "{ID}_dc = machine.Pin({PIN:DC}, machine.Pin.OUT)\n{ID}_cs = machine.Pin({PIN:CS}, machine.Pin.OUT, value=1)\n\ndef {ID}_open():\n    # RP2040 有两路 SPI，脚在哪一路上就用哪一路\n    for n in (1, 0):\n        try:\n            return machine.SPI(n, baudrate=40000000, sck=machine.Pin({PIN:SPI.SCK}), mosi=machine.Pin({PIN:SPI.MOSI}), miso=None)\n        except ValueError:\n            pass\n\n{ID}_spi = {ID}_open()\n\ndef {ID}_send(cmd, data=b''):\n    {ID}_cs.value(0)\n    {ID}_dc.value(0)\n    {ID}_spi.write(bytes([cmd]))\n    {ID}_dc.value(1)\n    if data:\n        {ID}_spi.write(data)\n    {ID}_cs.value(1)\n\ndef {ID}_color(c):\n    # 0xRRGGBB 换成屏幕要的两个字节\n    return struct.pack('>H', (c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x1F))\n\ndef {ID}_rows(x, y, w, lines):\n    # 从 (x, y) 开始一行一行往下写\n    {ID}_send(0x2A, struct.pack('>HH', x, x + w - 1))\n    {ID}_send(0x2B, struct.pack('>HH', y, y + len(lines) - 1))\n    {ID}_send(0x2C)\n    {ID}_cs.value(0)\n    for line in lines:\n        {ID}_spi.write(line)\n    {ID}_cs.value(1)\n\ndef {ID}_rect(x, y, w, h, color):\n    # 画一块实心方块\n    {ID}_rows(x, y, w, [{ID}_color(color) * w] * h)\n\ndef {ID}_text(s, x, y, color=0xFFFFFF, back=0x000000, size=2):\n    # 写英文和数字，size 是放大几倍（1 倍是 8x8 点）\n    w = len(s) * 8\n    fb = framebuf.FrameBuffer(bytearray(w), w, 8, framebuf.MONO_HLSB)\n    fb.text(s, 0, 0, 1)\n    ink = [{ID}_color(back) * size, {ID}_color(color) * size]\n    lines = []\n    for r in range(8):\n        lines += [b''.join([ink[fb.pixel(i, r)] for i in range(w)])] * size\n    {ID}_rows(x, y, w * size, lines)\n\n{ID}_send(0x01)\ntime.sleep_ms(150)\n{ID}_send(0x11)\ntime.sleep_ms(120)\n{ID}_send(0x3A, b'\\x55')\n{ID}_send(0x36, b'\\x00')\n{ID}_send(0x21)\n{ID}_send(0x29)\n{ID}_rect(0, 0, 240, 240, 0x101830)\n{ID}_text('Hello Magpie', 24, 112, 0xFFD040, 0x101830)"
+		},
+		"arduino": {
+			"imports": [
+				"#include <Adafruit_GFX.h>",
+				"#include <Adafruit_ST7789.h>"
+			],
+			"globals": "Adafruit_ST7789 {ID}({PIN:CS}, {PIN:DC}, {PIN:SPI.MOSI}, {PIN:SPI.SCK}, -1);",
+			"setup": "{ID}.init(240, 240);\n{ID}.fillScreen(ST77XX_BLACK);\n{ID}.setTextSize(2);\n{ID}.setCursor(24, 112);\n{ID}.println(F(\"Hello Magpie\"));"
+		},
+		"arduino32": {
+			"imports": [
+				"#include <SPI.h>",
+				"#include <Adafruit_GFX.h>",
+				"#include <Adafruit_ST7789.h>"
+			],
+			"globals": "SPIClass {ID}_spi({PIN:SPI.MOSI}, {MISO}, {PIN:SPI.SCK});  // 硬件 SPI，软件收发刷一屏要好几秒。中间那只 MISO 用不上，但库要求给\nAdafruit_ST7789 {ID}(&{ID}_spi, {PIN:CS}, {PIN:DC}, -1);",
+			"setup": "{ID}.init(240, 240);\n{ID}.fillScreen(ST77XX_BLACK);\n{ID}.setTextSize(2);\n{ID}.setCursor(24, 112);\n{ID}.println(F(\"Hello Magpie\"));"
+		}
+	},
+	"sim": {
+		"model": "tft",
+		"params": {
+			"driver": "st7789",
+			"width": 240,
+			"height": 240
+		}
+	}
+}

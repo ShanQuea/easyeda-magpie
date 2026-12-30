@@ -1,42 +1,64 @@
 import type { Brick, BrickCategory, BrickStatus } from './types';
 import i2cPullup from '../library/bus.i2c-pullup.json';
 import oled from '../library/display.oled-i2c-header.json';
+import tft from '../library/display.tft-spi-header.json';
 import button from '../library/input.button.json';
 import knob from '../library/input.knob.json';
 import levelShift from '../library/interface.level-shift-5v.json';
+import relay from '../library/interface.relay-5v.json';
 import led from '../library/light.led.json';
 import ws2812 from '../library/light.ws2812-2020.json';
 import atmega328p from '../library/mcu.atmega328p-uno.json';
 import ch32v003 from '../library/mcu.ch32v003.json';
+import ch32v203 from '../library/mcu.ch32v203.json';
 import esp32c3 from '../library/mcu.esp32-c3-mini.json';
+import esp32s3 from '../library/mcu.esp32-s3.json';
 import rp2040 from '../library/mcu.rp2040-min.json';
+import stm32f103 from '../library/mcu.stm32f103.json';
 import stm32g030 from '../library/mcu.stm32g030.json';
+import servo from '../library/motor.servo-header.json';
 import vibration from '../library/motor.vibration.json';
 import ldo from '../library/power.ldo-3v3.json';
 import usbc from '../library/power.usb-c-5v.json';
 import aht20 from '../library/sensor.aht20.json';
+import as5600 from '../library/sensor.as5600.json';
+import dht11 from '../library/sensor.dht11.json';
 import light from '../library/sensor.light.json';
+import mpu6050 from '../library/sensor.mpu6050.json';
+import pir from '../library/sensor.pir-header.json';
+import ultrasonic from '../library/sensor.ultrasonic-header.json';
 import buzzer from '../library/sound.buzzer.json';
 import { validateBrick } from './validate';
 
 export const BUILTIN_FILES: Record<string, unknown> = {
 	'bus.i2c-pullup.json': i2cPullup,
 	'display.oled-i2c-header.json': oled,
+	'display.tft-spi-header.json': tft,
 	'input.button.json': button,
 	'input.knob.json': knob,
 	'interface.level-shift-5v.json': levelShift,
+	'interface.relay-5v.json': relay,
 	'light.led.json': led,
 	'light.ws2812-2020.json': ws2812,
 	'mcu.atmega328p-uno.json': atmega328p,
 	'mcu.ch32v003.json': ch32v003,
+	'mcu.ch32v203.json': ch32v203,
 	'mcu.esp32-c3-mini.json': esp32c3,
+	'mcu.esp32-s3.json': esp32s3,
 	'mcu.rp2040-min.json': rp2040,
+	'mcu.stm32f103.json': stm32f103,
 	'mcu.stm32g030.json': stm32g030,
+	'motor.servo-header.json': servo,
 	'motor.vibration.json': vibration,
 	'power.ldo-3v3.json': ldo,
 	'power.usb-c-5v.json': usbc,
-	'sensor.light.json': light,
 	'sensor.aht20.json': aht20,
+	'sensor.as5600.json': as5600,
+	'sensor.dht11.json': dht11,
+	'sensor.light.json': light,
+	'sensor.mpu6050.json': mpu6050,
+	'sensor.pir-header.json': pir,
+	'sensor.ultrasonic-header.json': ultrasonic,
 	'sound.buzzer.json': buzzer,
 };
 

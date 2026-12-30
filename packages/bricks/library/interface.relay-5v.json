@@ -1,0 +1,176 @@
+{
+	"id": "interface.relay-5v",
+	"version": "0.1.0",
+	"category": "interface",
+	"status": "community",
+	"name": {
+		"zh": "继电器（低压负载开关）",
+		"en": "Relay (low-voltage load switch)"
+	},
+	"summary": {
+		"zh": "用程序开关别的电器：水泵、灯带、电磁锁，两边电路互不相连",
+		"en": "Switches pumps, LED strips or locks from the program, with the two circuits kept apart"
+	},
+	"tags": [
+		"relay",
+		"继电器",
+		"开关",
+		"水泵",
+		"电磁阀",
+		"浇花"
+	],
+	"parts": [
+		{
+			"key": "K1",
+			"lcsc": "C35449",
+			"role": {
+				"zh": "5V 继电器 SRD-05VDC-SL-C",
+				"en": "5 V relay SRD-05VDC-SL-C"
+			},
+			"pins": {
+				"1": "VCC",
+				"4": "COIL",
+				"5": "COM",
+				"2": "NO",
+				"3": "NC"
+			}
+		},
+		{
+			"key": "J1",
+			"lcsc": "C474882",
+			"role": {
+				"zh": "接线端子：常开、公共、常闭",
+				"en": "Screw terminal: normally open, common, normally closed"
+			},
+			"pins": {
+				"1": "NO",
+				"2": "COM",
+				"3": "NC"
+			}
+		},
+		{
+			"key": "Q1",
+			"lcsc": "C2150",
+			"role": {
+				"zh": "三极管：主控引脚带不动线圈，由它来开关",
+				"en": "Transistor that switches the coil; an MCU pin is too weak"
+			},
+			"pins": {
+				"C": "COIL",
+				"B": "BASE",
+				"E": "GND"
+			}
+		},
+		{
+			"key": "D1",
+			"lcsc": "C81598",
+			"role": {
+				"zh": "续流二极管：吸收线圈断电时的高压",
+				"en": "Flyback diode for the coil"
+			},
+			"pins": {
+				"K": "VCC",
+				"A": "COIL"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "基极限流",
+				"en": "Base resistor"
+			},
+			"pins": {
+				"1": "RELAY",
+				"2": "BASE"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C25744",
+			"value": "10kΩ",
+			"role": {
+				"zh": "基极下拉：主控还没启动时不乱吸合",
+				"en": "Base pull-down so it stays off during boot"
+			},
+			"pins": {
+				"1": "BASE",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				4.5,
+				5.5
+			],
+			"current": 0.08,
+			"label": {
+				"zh": "吸合时约 71mA",
+				"en": "About 71 mA while closed"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"RELAY": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "in",
+			"nets": {
+				"IO": "RELAY"
+			},
+			"supply": "VCC",
+			"vih": 2.4,
+			"maxInput": 5.5,
+			"label": {
+				"zh": "给高电平吸合",
+				"en": "High closes the relay"
+			}
+		}
+	},
+	"amps": {
+		"COM": 3,
+		"NO": 3,
+		"NC": 3
+	},
+	"place": {
+		"edge": {
+			"J1": "near"
+		}
+	},
+	"notes": [
+		{
+			"zh": "这块积木按 30V、3A 以内的低压负载画。要接 220V 市电，板子的隔离距离、开槽、外壳都得另外设计，找懂的人来做",
+			"en": "This brick is for loads up to 30 V and 3 A. Mains voltage needs its own isolation distances, slots and enclosure; have a qualified person design that"
+		},
+		{
+			"zh": "接线端子是常开、公共、常闭：一般把负载串在公共和常开之间，吸合才通电",
+			"en": "The terminal is normally open, common, normally closed; put the load between common and normally open"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID} = machine.Pin({PIN:RELAY}, machine.Pin.OUT, value=0)  # 1 吸合，0 断开"
+		},
+		"arduino": {
+			"setup": "pinMode({PIN:RELAY}, OUTPUT);\ndigitalWrite({PIN:RELAY}, LOW);  // HIGH 吸合，LOW 断开"
+		}
+	},
+	"sim": {
+		"model": "relay"
+	}
+}

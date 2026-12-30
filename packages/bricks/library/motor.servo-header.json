@@ -1,0 +1,124 @@
+{
+	"id": "motor.servo-header",
+	"version": "0.1.0",
+	"category": "motor",
+	"status": "community",
+	"name": {
+		"zh": "舵机接口",
+		"en": "Servo header"
+	},
+	"summary": {
+		"zh": "插一个 SG90 这类小舵机，程序让它转到几度就转到几度",
+		"en": "Plug in a small hobby servo such as an SG90 and turn it to any angle"
+	},
+	"tags": [
+		"servo",
+		"sg90",
+		"舵机",
+		"电机",
+		"机械臂",
+		"云台"
+	],
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C2937625",
+			"role": {
+				"zh": "1×3 排针（2.54mm），舵机插头插在这里",
+				"en": "1x3 2.54 mm header for the servo plug"
+			},
+			"pins": {
+				"1": "SERVO",
+				"2": "VCC",
+				"3": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C2887276",
+			"value": "100uF 16V",
+			"role": {
+				"zh": "储能：舵机起步的瞬间电流大，防止把主控拉重启",
+				"en": "Bulk capacitor so a starting servo does not reset the MCU"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				4.5,
+				6.0
+			],
+			"current": 0.7,
+			"label": {
+				"zh": "空转约 0.1～0.25A，卡住时能到约 0.7A",
+				"en": "About 0.1–0.25 A moving freely, up to about 0.7 A when stalled"
+			}
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"SERVO": {
+			"kind": "signal",
+			"protocol": "pwm",
+			"direction": "in",
+			"nets": {
+				"IO": "SERVO"
+			},
+			"supply": "VCC",
+			"vih": 2.5,
+			"maxInput": 5.5,
+			"label": {
+				"zh": "50Hz 脉冲，宽度决定角度",
+				"en": "50 Hz pulses; the width sets the angle"
+			}
+		}
+	},
+	"place": {
+		"edge": {
+			"J1": "near"
+		}
+	},
+	"notes": [
+		{
+			"zh": "排针顺序是信号、电源、地：舵机插头的橙（黄）线对信号，红线在中间，棕（黑）线对地",
+			"en": "Pin order is signal, supply, ground: orange or yellow wire to signal, red in the middle, brown or black to ground"
+		},
+		{
+			"zh": "电脑的 USB 口带不动卡住的舵机，用 1.5A 以上的充电头；两个以上的舵机单独供电",
+			"en": "A computer USB port cannot feed a stalled servo; use a 1.5 A charger, and a separate supply for two or more"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID} = machine.PWM(machine.Pin({PIN:SERVO}), freq=50, duty_ns=1500000)\n{ID}_at = time.ticks_ms()\n{ID}_to = 45\n\ndef {ID}_angle(deg):\n    # 转到 0~180 度：对应 500~2500 微秒的脉冲\n    {ID}.duty_ns(int(500000 + deg * 2000000 / 180))",
+			"loop": "if time.ticks_diff(time.ticks_ms(), {ID}_at) > 1500:\n    {ID}_at = time.ticks_ms()\n    {ID}_to = 180 - {ID}_to\n    {ID}_angle({ID}_to)"
+		},
+		"arduino": {
+			"imports": [
+				"#include <Servo.h>"
+			],
+			"globals": "Servo {ID};\nunsigned long {ID}_at = 0;\nint {ID}_to = 45;",
+			"setup": "{ID}.attach({PIN:SERVO});\n{ID}.write(90);",
+			"loop": "if (millis() - {ID}_at > 1500) {\n  {ID}_at = millis();\n  {ID}_to = 180 - {ID}_to;\n  {ID}.write({ID}_to);\n}"
+		}
+	},
+	"sim": {
+		"model": "servo"
+	}
+}

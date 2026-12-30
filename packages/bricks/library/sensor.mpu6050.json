@@ -1,0 +1,177 @@
+{
+	"id": "sensor.mpu6050",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "陀螺仪 MPU6050",
+		"en": "MPU6050 motion sensor"
+	},
+	"summary": {
+		"zh": "知道板子往哪边歪、有没有在晃，做平衡、手势、计步",
+		"en": "Knows which way the board tilts and whether it is shaken, for balance, gestures and step counting"
+	},
+	"tags": [
+		"mpu6050",
+		"陀螺仪",
+		"加速度",
+		"姿态",
+		"倾斜",
+		"计步",
+		"传感器",
+		"i2c"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C24112",
+			"role": {
+				"zh": "MPU-6050 六轴传感器",
+				"en": "MPU-6050 six-axis sensor"
+			},
+			"pins": {
+				"VDD|13": "VDD",
+				"VLOGIC|8": "VDD",
+				"GND|18": "GND",
+				"CLKIN|1": "GND",
+				"FSYNC|11": "GND",
+				"AD0|9": "GND",
+				"REGOUT|10": "REGOUT",
+				"CPOUT|20": "CPOUT",
+				"SDA|24": "SDA",
+				"SCL|23": "SCL"
+			},
+			"noConnect": [
+				"?NC",
+				"?RESV",
+				"AUX_DA",
+				"AUX_CL",
+				"INT",
+				"?EP"
+			]
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C2",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "数字接口供电去耦",
+				"en": "I/O supply decoupling"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C3",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "内部稳压滤波",
+				"en": "Internal regulator filter"
+			},
+			"pins": {
+				"1": "REGOUT",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C4",
+			"lcsc": "C650991",
+			"value": "2.2nF 50V",
+			"role": {
+				"zh": "电荷泵电容，要 50V 耐压",
+				"en": "Charge pump capacitor, 50 V rated"
+			},
+			"pins": {
+				"1": "CPOUT",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VDD": {
+			"kind": "power-in",
+			"net": "VDD",
+			"voltage": [
+				2.375,
+				3.46
+			],
+			"current": 0.004
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"I2C": {
+			"kind": "signal",
+			"protocol": "i2c",
+			"direction": "bidir",
+			"nets": {
+				"SDA": "SDA",
+				"SCL": "SCL"
+			},
+			"supply": "VDD",
+			"address": [
+				104
+			],
+			"maxInput": {
+				"above": 0.3
+			}
+		}
+	},
+	"place": {
+		"away": [
+			"motor",
+			"sound",
+			"power"
+		]
+	},
+	"notes": [
+		{
+			"zh": "芯片底下中间的大焊盘不要焊，手册说焊上会让读数漂；下单时让贴片厂这个焊盘不上锡膏",
+			"en": "Leave the large pad under the chip unsoldered; the manual says soldering it shifts the readings, so ask for no paste on it"
+		},
+		{
+			"zh": "芯片下面不要走线，离电机、喇叭这些会震的件远一点",
+			"en": "Route nothing under the chip and keep it away from motors and speakers"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time",
+				"import struct"
+			],
+			"setup": "i2c.writeto_mem(0x68, 0x6B, b'\\x00')  # 叫醒，它上电是睡着的\n{ID}_at = time.ticks_ms()\n\ndef {ID}_g():\n    # 三个方向的加速度，平放时约 (0, 0, 1)\n    return [v / 16384 for v in struct.unpack('>3h', i2c.readfrom_mem(0x68, 0x3B, 6))]",
+			"loop": "if time.ticks_diff(time.ticks_ms(), {ID}_at) > 200:\n    {ID}_at = time.ticks_ms()\n    print('{ID}', [round(v, 2) for v in {ID}_g()])"
+		},
+		"arduino": {
+			"globals": "unsigned long {ID}_at = 0;\nfloat {ID}_g[3];\n\n// 读三个方向的加速度，平放时约 0、0、1\nvoid {ID}_read() {\n  Wire.beginTransmission(0x68);\n  Wire.write(0x3B);\n  Wire.endTransmission(false);\n  Wire.requestFrom(0x68, 6);\n  for (int i = 0; i < 3; i++) {\n    int16_t v = Wire.read() << 8;\n    v |= Wire.read();\n    {ID}_g[i] = v / 16384.0;\n  }\n}",
+			"setup": "Wire.beginTransmission(0x68);\nWire.write(0x6B);\nWire.write((uint8_t)0);\nWire.endTransmission();",
+			"loop": "if (millis() - {ID}_at > 200) {\n  {ID}_at = millis();\n  {ID}_read();\n  Serial.print(F(\"{ID} \"));\n  Serial.print({ID}_g[0]);\n  Serial.print(' ');\n  Serial.print({ID}_g[1]);\n  Serial.print(' ');\n  Serial.println({ID}_g[2]);\n}"
+		}
+	},
+	"sim": {
+		"model": "mpu6050"
+	}
+}

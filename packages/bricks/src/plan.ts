@@ -357,6 +357,7 @@ export function planDesign(input: DesignInput, lookup: BrickLookup, kept: KeptPi
 	// ---- 主控分脚 ----
 	const assignments: PinAssignment[] = [];
 	const used = new Map<string, Set<string>>();
+	const misoOf = new Map<string, number>();
 	const can = (pool: GpioPoolPort, pin: GpioPoolPort['pins'][number], protocol: Protocol) =>
 		protocol === 'gpio' || protocol === 'ws2812' || pool.anyPin?.includes(protocol) || pin.caps?.includes(protocol);
 	const take = (pool: Endpoint & { kind: 'pool' }, protocol: Protocol, wanted: string | undefined, to: string, old = kept[to]): GpioPoolPort['pins'][number] | undefined => {
@@ -389,6 +390,22 @@ export function planDesign(input: DesignInput, lookup: BrickLookup, kept: KeptPi
 		taken.add(pin.net);
 		return pin;
 	};
+	const spiPins = (pool: Endpoint & { kind: 'pool' }, roles: string[], to: string): Record<string, string> | undefined => {
+		const taken = used.get(`${pool.inst.id}.${pool.name}`);
+		const open = pool.port.pins.filter(p => p.spi && !taken?.has(p.net));
+		const line = open.find(p => p.net === pool.pin)?.spi?.slice(-1);
+		if (pool.pin && !line)
+			return undefined;
+		const sets = [...new Set(open.map(p => p.spi!.slice(-1)))].filter(n => !line || n === line).map((n) => {
+			const picked = roles.map((role, i) => {
+				const fit = open.filter(p => p.spi === `${role}${n}`);
+				return fit.find(p => (i === 0 && p.net === pool.pin) || p.net === kept[`${to}.${role}`]) ?? fit[0];
+			});
+			return { picked, same: picked.filter((p, i) => p && p.net === kept[`${to}.${roles[i]}`]).length };
+		}).filter(s => s.picked.every(Boolean));
+		const best = sets.sort((a, b) => b.same - a.same)[0];
+		return best && Object.fromEntries(roles.map((role, i) => [role, best.picked[i]!.net]));
+	};
 	const ordered = [...needs].sort((a, b) => Number(!a.pool.pin) - Number(!b.pool.pin) || Number((a.port.port as SignalPort).protocol === 'gpio') - Number((b.port.port as SignalPort).protocol === 'gpio'));
 	const i2cPins = new Map<string, Record<string, GpioPoolPort['pins'][number] | undefined>>();
 	for (const need of ordered) {
@@ -412,11 +429,22 @@ export function planDesign(input: DesignInput, lookup: BrickLookup, kept: KeptPi
 			continue;
 		}
 		const roles = Object.keys(sig.nets);
+		const spi = sig.protocol === 'spi' ? spiPins(need.pool, roles, to) : undefined;
+		const protocol = sig.protocol === 'spi' && !spi && need.pool.inst.brick.firmware?.arduino ? 'gpio' : sig.protocol;
 		for (const [i, role] of roles.entries()) {
-			const pin = take(need.pool, sig.protocol, i === 0 ? need.pool.pin : undefined, roles.length > 1 ? `${to}.${role}` : to);
+			const pin = take(need.pool, spi ? 'gpio' : protocol, spi?.[role] ?? (i === 0 ? need.pool.pin : undefined), roles.length > 1 ? `${to}.${role}` : to);
 			if (!pin)
 				continue;
 			nets.join(key(need.port.inst.id, sig.nets[role]!), key(need.pool.inst.id, pin.net));
+		}
+		if (spi && need.pool.inst.brick.firmware?.arduino) {
+			const { pins } = need.pool.port;
+			const taken = used.get(`${need.pool.inst.id}.${need.pool.name}`)!;
+			const miso = pins.find(p => p.spi === `MISO${pins.find(q => q.net === spi.SCK)?.spi?.slice(-1)}`);
+			if (miso && !taken.has(miso.net)) {
+				taken.add(miso.net);
+				misoOf.set(need.port.inst.id, miso.gpio);
+			}
 		}
 	}
 
@@ -563,7 +591,7 @@ export function planDesign(input: DesignInput, lookup: BrickLookup, kept: KeptPi
 		return {
 			name: `${e.inst.id}.${e.name}`,
 			brick: e.inst.brick.name.zh,
-			...(sig.direction === 'out' || sig.direction === 'bidir') && { drive: supply },
+			...(sig.direction === 'out' || sig.direction === 'bidir') && { drive: sig.drive ?? supply },
 			...(sig.direction === 'in' || sig.direction === 'bidir' || sig.direction === 'od') && { vih: level(sig.vih, supply), max: level(sig.maxInput, supply) },
 		};
 	};
@@ -781,7 +809,8 @@ export function planDesign(input: DesignInput, lookup: BrickLookup, kept: KeptPi
 	});
 	const brain = pools().length === 1 ? pools()[0]!.inst : undefined;
 	const inArduino = !!brain?.brick.firmware?.arduino;
-	const firmware = inArduino ? arduino([...insts.values()], gpioOfPort, brain, !!bus) : micropython([...insts.values()], gpioOfPort, brain, bus?.SDA && bus.SCL ? { sda: bus.SDA.gpio, scl: bus.SCL.gpio } : undefined);
+	const wire = bus?.SDA && bus.SCL ? { sda: bus.SDA.gpio, scl: bus.SCL.gpio } : undefined;
+	const firmware = inArduino ? arduino([...insts.values()], gpioOfPort, brain, misoOf, wire) : micropython([...insts.values()], gpioOfPort, brain, wire);
 	return {
 		ok: !problems.some(p => p.level === 'error'),
 		problems,
@@ -809,7 +838,10 @@ function filler(gpioOf: (inst: Inst, ref: string) => number | undefined, missing
 		.replaceAll('{ID}', inst.id);
 }
 
-function arduino(insts: Inst[], gpioOf: (inst: Inst, ref: string) => number | undefined, mcu: Inst, i2c: boolean): string {
+/** 端口×16+脚 写成 PA5 */
+const portName = (gpio: number) => `P${'ABCDEF'[gpio >> 4]}${gpio & 15}`;
+
+function arduino(insts: Inst[], gpioOf: (inst: Inst, ref: string) => number | undefined, mcu: Inst, misoOf: Map<string, number>, i2c?: { sda: number; scl: number }): string {
 	const includes = new Set<string>();
 	const globals: string[] = [];
 	const setup: string[] = [];
@@ -817,13 +849,15 @@ function arduino(insts: Inst[], gpioOf: (inst: Inst, ref: string) => number | un
 	const missing: string[] = [];
 	const without: string[] = [];
 	const ported = /^(?:stm32|ch32)/.test(mcu.brick.sim?.model ?? '');
-	const fill = filler(gpioOf, missing, '-1', ported ? gpio => `P${'ABCDEF'[gpio >> 4]}${gpio & 15}` : String);
+	const fill = filler(gpioOf, missing, '-1', ported ? portName : String);
 	if (i2c) {
 		includes.add('#include <Wire.h>');
-		setup.push(ported ? 'Wire.begin();' : 'Wire.begin();  // SDA = A4, SCL = A5');
+		setup.push(ported ? `Wire.setSDA(${portName(i2c.sda)});\nWire.setSCL(${portName(i2c.scl)});\nWire.begin();` : 'Wire.begin();  // SDA = A4, SCL = A5');
 	}
+	if ((mcu.brick.sim?.model ?? '').startsWith('ch32'))
+		setup.push('analogReadResolution(10);\nanalogWriteResolution(8);');
 	for (const inst of [mcu, ...insts.filter(i => i !== mcu)]) {
-		const snippet = inst.brick.firmware?.arduino;
+		const snippet = (misoOf.has(inst.id) && inst.brick.firmware?.arduino32) || inst.brick.firmware?.arduino;
 		if (!snippet) {
 			if (inst.brick.firmware?.micropython)
 				without.push(inst.brick.name.zh);
@@ -832,7 +866,7 @@ function arduino(insts: Inst[], gpioOf: (inst: Inst, ref: string) => number | un
 		const title = `// ${inst.id}: ${inst.brick.name.zh}`;
 		snippet.imports?.forEach(line => includes.add(line));
 		if (snippet.globals)
-			globals.push(`${title}\n${fill(inst, snippet.globals).trimEnd()}`);
+			globals.push(`${title}\n${fill(inst, snippet.globals).replaceAll('{MISO}', portName(misoOf.get(inst.id) ?? 0)).trimEnd()}`);
 		if (snippet.setup)
 			setup.push(`${title}\n${fill(inst, snippet.setup).trimEnd()}`);
 		if (snippet.loop)

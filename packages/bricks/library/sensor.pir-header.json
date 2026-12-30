@@ -1,0 +1,119 @@
+{
+	"id": "sensor.pir-header",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "人体感应接口（HC-SR501）",
+		"en": "Motion sensor header (HC-SR501)"
+	},
+	"summary": {
+		"zh": "插一块人体感应模块，有人走过来就知道，做感应灯、报警器",
+		"en": "Plug in a PIR module to notice people walking by, for lights and alarms"
+	},
+	"tags": [
+		"pir",
+		"hc-sr501",
+		"人体感应",
+		"红外",
+		"感应灯",
+		"传感器"
+	],
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C541850",
+			"role": {
+				"zh": "1×3 排母（2.54mm），人体感应模块插在这里",
+				"en": "1x3 2.54 mm socket for the module"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "PIR",
+				"3": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				4.5,
+				12
+			],
+			"current": 0.001
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"PIR": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "out",
+			"nets": {
+				"IO": "PIR"
+			},
+			"supply": "VCC",
+			"drive": 3.3,
+			"label": {
+				"zh": "有人时是 3.3V 高电平",
+				"en": "3.3 V high while someone moves"
+			}
+		}
+	},
+	"place": {
+		"edge": {
+			"J1": "near"
+		},
+		"away": [
+			"power"
+		]
+	},
+	"notes": [
+		{
+			"zh": "排母顺序是 VCC、OUT、GND，不同模块两头可能反过来，插之前核对丝印，插反会烧",
+			"en": "Pin order is VCC, OUT, GND; some modules swap the ends, so check the print before plugging it in"
+		},
+		{
+			"zh": "刚上电有约一分钟会乱报，模块上两个旋钮调灵敏度和保持时间",
+			"en": "It misfires for about a minute after power-up; the two trimmers set sensitivity and hold time"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID} = machine.Pin({PIN:PIR}, machine.Pin.IN)\n{ID}_was = 0",
+			"loop": "if {ID}.value() != {ID}_was:\n    {ID}_was = {ID}.value()\n    print('{ID}', 'someone' if {ID}_was else 'nobody')"
+		},
+		"arduino": {
+			"globals": "int {ID}_was = 0;",
+			"setup": "pinMode({PIN:PIR}, INPUT);",
+			"loop": "if (digitalRead({PIN:PIR}) != {ID}_was) {\n  {ID}_was = !{ID}_was;\n  Serial.print(F(\"{ID} \"));\n  Serial.println({ID}_was);\n}"
+		}
+	},
+	"sim": {
+		"model": "pir"
+	}
+}

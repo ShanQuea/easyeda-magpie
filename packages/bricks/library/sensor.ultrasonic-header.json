@@ -1,0 +1,159 @@
+{
+	"id": "sensor.ultrasonic-header",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "超声波测距接口（HC-SR04）",
+		"en": "Ultrasonic distance header (HC-SR04)"
+	},
+	"summary": {
+		"zh": "插一块 HC-SR04，测前面的东西有多远，2 厘米到 4 米",
+		"en": "Plug in an HC-SR04 to measure how far away things are, 2 cm to 4 m"
+	},
+	"tags": [
+		"hc-sr04",
+		"hcsr04",
+		"超声波",
+		"测距",
+		"距离",
+		"避障",
+		"传感器"
+	],
+	"parts": [
+		{
+			"key": "J1",
+			"lcsc": "C541851",
+			"role": {
+				"zh": "1×4 排母（2.54mm），超声波模块插在这里",
+				"en": "1x4 2.54 mm socket for the module"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "TRIG",
+				"3": "RAW_ECHO",
+				"4": "GND"
+			}
+		},
+		{
+			"key": "R1",
+			"lcsc": "C11702",
+			"value": "1kΩ",
+			"role": {
+				"zh": "和下面的电阻一起把 5V 回声信号降到 3.3V",
+				"en": "With the resistor below, brings the 5 V echo down to 3.3 V"
+			},
+			"pins": {
+				"1": "RAW_ECHO",
+				"2": "ECHO"
+			}
+		},
+		{
+			"key": "R2",
+			"lcsc": "C4109",
+			"value": "2kΩ",
+			"role": {
+				"zh": "分压到 3.3V，主控才受得住",
+				"en": "Divider to 3.3 V so the MCU survives it"
+			},
+			"pins": {
+				"1": "ECHO",
+				"2": "GND"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VCC",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VCC": {
+			"kind": "power-in",
+			"net": "VCC",
+			"voltage": [
+				4.5,
+				5.5
+			],
+			"current": 0.015
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"TRIG": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "in",
+			"nets": {
+				"IO": "TRIG"
+			},
+			"supply": "VCC",
+			"vih": 2.4,
+			"maxInput": 5.5,
+			"label": {
+				"zh": "给一个 10 微秒的脉冲就量一次",
+				"en": "A 10 µs pulse starts one measurement"
+			}
+		},
+		"ECHO": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "out",
+			"nets": {
+				"IO": "ECHO"
+			},
+			"supply": "VCC",
+			"drive": 3.3,
+			"label": {
+				"zh": "高电平多久，声音就来回走了多久（已降到 3.3V）",
+				"en": "Stays high for the round trip of the sound (already brought down to 3.3 V)"
+			}
+		}
+	},
+	"place": {
+		"edge": {
+			"J1": "near"
+		}
+	},
+	"notes": [
+		{
+			"zh": "排针顺序是 VCC、TRIG、ECHO、GND，和 HC-SR04 一致",
+			"en": "Pin order is VCC, TRIG, ECHO, GND, matching the HC-SR04"
+		},
+		{
+			"zh": "两个探头朝外放，前面不要有东西挡着；毛绒、斜面会测不准",
+			"en": "Face the two transducers outward with nothing in front; soft or slanted surfaces read wrong"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time"
+			],
+			"setup": "{ID}_trig = machine.Pin({PIN:TRIG}, machine.Pin.OUT, value=0)\n{ID}_echo = machine.Pin({PIN:ECHO}, machine.Pin.IN)\n{ID}_at = time.ticks_ms()\n\ndef {ID}_cm():\n    # 量一次，返回厘米；没听到回声返回 None\n    {ID}_trig.value(1)\n    time.sleep_us(10)\n    {ID}_trig.value(0)\n    us = machine.time_pulse_us({ID}_echo, 1, 30000)\n    return us / 58 if us > 0 else None",
+			"loop": "if time.ticks_diff(time.ticks_ms(), {ID}_at) > 300:\n    {ID}_at = time.ticks_ms()\n    cm = {ID}_cm()\n    print('{ID}', 'far' if cm is None else round(cm, 1), 'cm')"
+		},
+		"arduino": {
+			"globals": "unsigned long {ID}_at = 0;\n\n// 量一次，返回厘米；没听到回声返回 -1。自己计时：STM32 的 pulseIn 在 8~15 号脚上读不出来\nfloat {ID}_cm() {\n  digitalWrite({PIN:TRIG}, HIGH);\n  delayMicroseconds(10);\n  digitalWrite({PIN:TRIG}, LOW);\n  unsigned long from = micros();\n  while (digitalRead({PIN:ECHO}) == LOW)\n    if (micros() - from > 30000UL)\n      return -1;\n  from = micros();\n  while (digitalRead({PIN:ECHO}) == HIGH)\n    if (micros() - from > 30000UL)\n      return -1;\n  return (micros() - from) / 58.0;\n}",
+			"setup": "pinMode({PIN:TRIG}, OUTPUT);\npinMode({PIN:ECHO}, INPUT);",
+			"loop": "if (millis() - {ID}_at > 300) {\n  {ID}_at = millis();\n  Serial.print(F(\"{ID} \"));\n  Serial.println({ID}_cm(), 1);\n}"
+		}
+	},
+	"sim": {
+		"model": "hcsr04"
+	}
+}

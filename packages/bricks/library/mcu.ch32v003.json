@@ -8,8 +8,8 @@
 		"en": "CH32V003 MCU (a few cents)"
 	},
 	"summary": {
-		"zh": "沁恒的国产 RISC-V 芯片，几毛钱一颗，3.3V 和 5V 都能跑；用 C 语言写程序，网页试玩能直接跑编译好的 .hex",
-		"en": "WCH's RISC-V chip costing a few cents, runs from 3.3 or 5 V; programmed in C, and the play page runs the compiled .hex"
+		"zh": "沁恒的国产 RISC-V 芯片，几毛钱一颗，3.3V 和 5V 都能跑；程序用 Arduino 写，自动编译，能直接试玩",
+		"en": "WCH's RISC-V chip costing a few cents, runs from 3.3 or 5 V; programmed in Arduino, compiled for you and playable at once"
 	},
 	"tags": [
 		"ch32",
@@ -168,9 +168,7 @@
 				{
 					"net": "PC6",
 					"gpio": 38,
-					"caps": [
-						"spi"
-					]
+					"spi": "MOSI1"
 				},
 				{
 					"net": "PC3",
@@ -220,11 +218,13 @@
 				},
 				{
 					"net": "PC5",
-					"gpio": 37
+					"gpio": 37,
+					"spi": "SCK1"
 				},
 				{
 					"net": "PC7",
-					"gpio": 39
+					"gpio": 39,
+					"spi": "MISO1"
 				},
 				{
 					"net": "PC1",
@@ -283,8 +283,8 @@
 	},
 	"notes": [
 		{
-			"zh": "没有 USB：下载程序要一个 WCH-LinkE（几十块钱），第一次玩板子更推荐 ESP32-C3 或 RP2040",
-			"en": "No USB: programming needs a WCH-LinkE; for a first board the ESP32-C3 or RP2040 is easier"
+			"zh": "没有 USB：下载程序要一个 WCH-LinkE（几十块钱），想插 USB 就能烧，换 CH32V203 那块",
+			"en": "No USB: programming needs a WCH-LinkE; for USB uploads use the CH32V203 brick"
 		},
 		{
 			"zh": "I2C 用 PC1（SDA）、PC2（SCL）；灯串接 PC6 可以用 SPI + DMA 发，不占 CPU",

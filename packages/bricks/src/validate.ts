@@ -151,6 +151,8 @@ export function validateBrick(value: unknown): string[] {
 					fail(`${at}: usb ports have DP and DN roles`);
 				if (port.supply !== undefined && !supplyOk(port.supply))
 					fail(`${at}.supply must name a power port of this brick`);
+				if (port.drive !== undefined && !(isVolts(port.drive) && port.drive > 0))
+					fail(`${at}.drive must be volts`);
 				if ((port.vih !== undefined || port.maxInput !== undefined || ((port.direction === 'out' || port.direction === 'bidir') && port.protocol !== 'usb')) && !supplyOk(port.supply))
 					fail(`${at} needs supply to know its logic level`);
 				if (port.vih !== undefined && !isLevel(port.vih, 'ratio'))
@@ -171,6 +173,8 @@ export function validateBrick(value: unknown): string[] {
 					fail(`${at}.pins must list {net, gpio}`);
 				else if (new Set(port.pins.map(p => p.net)).size !== port.pins.length)
 					fail(`${at}.pins lists a net twice`);
+				else if (!port.pins.every(p => p.spi === undefined || /^(?:SCK|MOSI|MISO)\d$/.test(p.spi)))
+					fail(`${at}.pins: spi must look like SCK0, MOSI0 or MISO1`);
 				break;
 			default:
 				fail(`${at}.kind must be power-in, power-out, ground, signal or gpio-pool`);

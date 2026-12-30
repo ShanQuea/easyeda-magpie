@@ -58,6 +58,7 @@ export interface SignalPort {
 	nets: Record<string, string>;
 	supply?: string;
 	vih?: number | { ratio: number };
+	drive?: number;
 	maxInput?: number | { above: number };
 	/** I2C 从机地址（7 位） */
 	address?: number[];
@@ -74,6 +75,7 @@ export interface PoolPin {
 	net: string;
 	gpio: number;
 	caps?: Protocol[];
+	spi?: string;
 	avoid?: Text;
 }
 
@@ -135,6 +137,6 @@ export interface Brick {
 	amps?: Record<string, number>;
 	place?: PlaceHint;
 	notes?: Text[];
-	firmware?: { micropython?: FirmwareSnippet; arduino?: FirmwareSnippet };
+	firmware?: { micropython?: FirmwareSnippet; arduino?: FirmwareSnippet; arduino32?: FirmwareSnippet };
 	sim?: { model: string; params?: Record<string, unknown> };
 }

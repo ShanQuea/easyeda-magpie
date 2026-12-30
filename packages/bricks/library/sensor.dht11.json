@@ -1,0 +1,147 @@
+{
+	"id": "sensor.dht11",
+	"version": "0.1.0",
+	"category": "sensor",
+	"status": "community",
+	"name": {
+		"zh": "温湿度传感器 DHT11",
+		"en": "DHT11 temperature & humidity sensor"
+	},
+	"summary": {
+		"zh": "最常见的蓝色温湿度传感器，一根线就能读，精度一般",
+		"en": "The common blue temperature and humidity sensor, read over one wire; modest accuracy"
+	},
+	"tags": [
+		"dht11",
+		"dht",
+		"温度",
+		"湿度",
+		"传感器",
+		"单总线"
+	],
+	"parts": [
+		{
+			"key": "U1",
+			"lcsc": "C117051",
+			"role": {
+				"zh": "DHT11 温湿度传感器",
+				"en": "DHT11 sensor"
+			},
+			"pins": {
+				"VDD|VCC|1": "VDD",
+				"DATA|SDA|2": "DHT",
+				"GND|4": "GND"
+			},
+			"noConnect": [
+				"?NC"
+			]
+		},
+		{
+			"key": "R1",
+			"lcsc": "C25900",
+			"value": "4.7kΩ",
+			"role": {
+				"zh": "数据线上拉",
+				"en": "Data line pull-up"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "DHT"
+			}
+		},
+		{
+			"key": "C1",
+			"lcsc": "C1525",
+			"value": "100nF",
+			"role": {
+				"zh": "电源去耦",
+				"en": "Supply decoupling"
+			},
+			"pins": {
+				"1": "VDD",
+				"2": "GND"
+			}
+		}
+	],
+	"ports": {
+		"VDD": {
+			"kind": "power-in",
+			"net": "VDD",
+			"voltage": [
+				3.3,
+				5.5
+			],
+			"current": 0.003
+		},
+		"GND": {
+			"kind": "ground",
+			"net": "GND"
+		},
+		"DHT": {
+			"kind": "signal",
+			"protocol": "gpio",
+			"direction": "bidir",
+			"nets": {
+				"IO": "DHT"
+			},
+			"supply": "VDD",
+			"vih": {
+				"ratio": 0.6
+			},
+			"maxInput": {
+				"above": 0.3
+			},
+			"label": {
+				"zh": "单总线，已带上拉",
+				"en": "Single-wire data with its pull-up"
+			}
+		}
+	},
+	"place": {
+		"away": [
+			"power",
+			"mcu",
+			"light"
+		]
+	},
+	"notes": [
+		{
+			"zh": "两次读数至少隔 2 秒，读太快会出错",
+			"en": "Wait at least 2 seconds between readings"
+		},
+		{
+			"zh": "要更准就用 AHT20 那块积木",
+			"en": "Use the AHT20 brick when accuracy matters"
+		},
+		{
+			"zh": "远离稳压芯片、主控和灯这些发热的件",
+			"en": "Keep it away from the regulator, MCU and LEDs"
+		},
+		{
+			"zh": "料号和符号引脚已对照嘉立创器件库核对（verify_bricks，2026-12-29），尚未打样实测",
+			"en": "LCSC codes and symbol pins checked against the JLC library (verify_bricks, 2026-12-29); not yet built and tested"
+		}
+	],
+	"firmware": {
+		"micropython": {
+			"imports": [
+				"import machine",
+				"import time",
+				"import dht"
+			],
+			"setup": "{ID} = dht.DHT11(machine.Pin({PIN:DHT}))\n{ID}_at = time.ticks_ms()",
+			"loop": "if time.ticks_diff(time.ticks_ms(), {ID}_at) > 2000:\n    {ID}_at = time.ticks_ms()\n    try:\n        {ID}.measure()\n        print('{ID}', {ID}.temperature(), 'C', {ID}.humidity(), '%')\n    except OSError:\n        print('{ID}', 'no answer')"
+		},
+		"arduino": {
+			"imports": [
+				"#include <DHT.h>"
+			],
+			"globals": "DHT {ID}({PIN:DHT}, DHT11);\nunsigned long {ID}_at = 0;",
+			"setup": "{ID}.begin();",
+			"loop": "if (millis() - {ID}_at > 2000) {\n  {ID}_at = millis();\n  Serial.print(F(\"{ID} \"));\n  Serial.print({ID}.readTemperature());\n  Serial.print(F(\" C \"));\n  Serial.println({ID}.readHumidity());\n}"
+		}
+	},
+	"sim": {
+		"model": "dht11"
+	}
+}

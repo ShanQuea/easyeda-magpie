@@ -8,8 +8,8 @@
 		"en": "STM32G030 MCU"
 	},
 	"summary": {
-		"zh": "常用的 STM32 入门芯片，便宜、脚少好焊；用 C 语言写程序，网页试玩能直接跑编译好的 .hex",
-		"en": "A popular entry-level STM32: cheap, 20 pins; programmed in C, and the play page runs the compiled .hex"
+		"zh": "常用的 STM32 入门芯片，便宜、脚少好焊；程序用 Arduino 写，自动编译，能直接试玩",
+		"en": "A popular entry-level STM32: cheap, 20 pins; programmed in Arduino, compiled for you and playable at once"
 	},
 	"tags": [
 		"stm32",
@@ -175,7 +175,8 @@
 					"gpio": 5,
 					"caps": [
 						"adc"
-					]
+					],
+					"spi": "SCK1"
 				},
 				{
 					"net": "PA6",
@@ -183,16 +184,17 @@
 					"caps": [
 						"adc",
 						"pwm"
-					]
+					],
+					"spi": "MISO1"
 				},
 				{
 					"net": "PA7",
 					"gpio": 7,
 					"caps": [
 						"adc",
-						"pwm",
-						"spi"
-					]
+						"pwm"
+					],
+					"spi": "MOSI1"
 				},
 				{
 					"net": "PB0",
@@ -253,8 +255,8 @@
 	},
 	"notes": [
 		{
-			"zh": "没有 USB：下载程序要一个 ST-Link（十几块钱），第一次玩板子更推荐 ESP32-C3 或 RP2040",
-			"en": "No USB: programming needs an ST-Link; for a first board the ESP32-C3 or RP2040 is easier"
+			"zh": "没有 USB：下载程序要一个 ST-Link（十几块钱），想插 USB 就能烧，换 STM32F103 那块",
+			"en": "No USB: programming needs an ST-Link; for USB uploads use the STM32F103 brick"
 		},
 		{
 			"zh": "I2C 用 PB7（SDA）、PB6（SCL）；灯串接 PA7 可以用 SPI + DMA 发，不占 CPU",
