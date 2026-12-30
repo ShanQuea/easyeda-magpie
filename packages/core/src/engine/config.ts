@@ -27,6 +27,7 @@ export interface MagpieConfig {
 	/** 额外的地网络名 */
 	groundNets?: string[];
 	loads?: Record<string, string | number | { typ: string | number; peak?: string | number }>;
+	currents?: Record<string, string | number>;
 	components?: Record<string, ComponentFactConfig>;
 	rules?: Record<string, false | RuleConfig>;
 	/** 要忽略的 finding 指纹 */
@@ -51,6 +52,7 @@ export interface ResolvedConfig {
 	rails: Map<string, Quantity>;
 	groundNets: Set<string>;
 	loads: Map<string, { typ: number; peak: number }>;
+	currents: Map<string, number>;
 	components: Map<string, ResolvedComponentFact>;
 	rules: Record<string, false | RuleConfig>;
 	ignore: Set<string>;
@@ -78,6 +80,13 @@ export function resolveConfig(config: MagpieConfig = {}): ResolvedConfig {
 		if (typ === undefined || peak === undefined)
 			throw new ConfigError(`loads.${key} 不是合法电流：${JSON.stringify(v)}`);
 		loads.set(key, { typ, peak });
+	}
+	const currents = new Map<string, number>();
+	for (const [net, v] of Object.entries(config.currents ?? {})) {
+		const amps = current(v);
+		if (amps === undefined)
+			throw new ConfigError(`currents.${net} 不是合法电流：${JSON.stringify(v)}`);
+		currents.set(net, amps);
 	}
 	const components = new Map<string, ResolvedComponentFact>();
 	for (const [key, raw] of Object.entries(config.components ?? {})) {
@@ -115,6 +124,7 @@ export function resolveConfig(config: MagpieConfig = {}): ResolvedConfig {
 	return {
 		rails,
 		loads,
+		currents,
 		groundNets: new Set(config.groundNets ?? []),
 		components,
 		rules: config.rules ?? {},

@@ -1,6 +1,6 @@
 import type { Track } from '@jlc-magpie/model';
 import { formatQuantity, quantity } from '@jlc-magpie/model';
-import { ipc2221, trackLength } from '../analyses';
+import { atNarrowPad, ipc2221, trackLength } from '../analyses';
 import { defineRule } from '../engine/types';
 
 export default defineRule({
@@ -39,9 +39,10 @@ export default defineRule({
 		for (const [net, load] of get('loads').rails) {
 			if (!load.peak || pcb.hasPour(net))
 				continue;
+			const widest = Math.max(0, ...pcb.tracks(net).map(t => t.width));
 			let worst: { capacity: number; track: Track } | undefined;
 			for (const t of pcb.tracks(net)) {
-				if (trackLength(t) < options.minLength)
+				if (trackLength(t) < options.minLength || atNarrowPad(pcb.board, t, widest))
 					continue;
 				const external = t.layer === 'top' || t.layer === 'bottom';
 				const capacity = ipc2221(t.width, pcb.copper(t.layer), external, options.rise);

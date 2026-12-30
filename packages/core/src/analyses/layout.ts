@@ -49,6 +49,17 @@ export function layout(ctx: AnalysisContext): Layout | undefined {
 	};
 }
 
+export const NECK_REACH = 2;
+
+/** 这段线整个都在自己网络的窄脚旁边 */
+export function atNarrowPad(board: Board, t: Track, minimum: number): boolean {
+	return board.components.some(c => c.pads.some((p) => {
+		if (p.net !== t.net || (p.layer !== 'all' && p.layer !== t.layer) || Math.min(p.width, p.height) >= minimum)
+			return false;
+		return [[t.x1, t.y1], [t.x2, t.y2]].every(([x, y]) => Math.hypot(Math.max(0, Math.abs(x! - p.x) - p.width / 2), Math.max(0, Math.abs(y! - p.y) - p.height / 2)) <= NECK_REACH + 0.1);
+	}));
+}
+
 export function trackLength(t: Track): number {
 	return Math.hypot(t.x2 - t.x1, t.y2 - t.y1);
 }

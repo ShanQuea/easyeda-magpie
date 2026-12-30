@@ -128,4 +128,21 @@ describe('布线计划', () => {
 		expect(byRole.nets.find(n => n.net === 'CLK_CUSTOM')?.class).toBe('clock');
 		expect(byRole.nets.find(n => n.net === 'SENSE_CUSTOM')?.class).toBe('analog');
 	});
+
+	it('板上有密脚芯片：信号线和孔收细，电源线不跟着细；板上已经画了线就照画的来', () => {
+		const fine = (pitch: number, tracks: object[] = [], vias: object[] = []) => {
+			const snapshot = circuit();
+			const pads = Array.from({ length: 24 }, (_, i) => ({ number: String(i + 1), x: i * pitch, y: 0, width: pitch / 2, height: 0.8, layer: 'top' }));
+			snapshot.board = { components: [{ ref: 'U2', x: 0, y: 0, angle: 0, side: 'top', pads }], tracks, vias, pours: [], copperLayers: ['top', 'bottom'], copperThickness: { top: 0.035, bottom: 0.035 }, rules: { clearance: 0.152, track: { min: 0.127, default: 0.254 }, via: { diameter: 0.61, drill: 0.305, minDiameter: 0.5, minDrill: 0.3 } } } as never;
+			return routingPlan(createAnalysisContext(snapshot, resolveConfig({ rails: { VBAT: '12V' } })));
+		};
+		const dense = fine(0.4);
+		expect(dense.defaults).toMatchObject({ width: 0.1524, viaDiameter: 0.5, viaDrill: 0.3 });
+		expect(dense.nets.find(n => n.net === '+3V3')!.width).toBeGreaterThanOrEqual(0.254);
+		expect(fine(1.27).defaults).toMatchObject({ width: 0.254, viaDiameter: 0.61, viaDrill: 0.305 });
+		expect(fine(0.4, [{ net: 'LED', layer: 'top', x1: 0, y1: 0, x2: 1, y2: 0, width: 0.3 }]).defaults.width).toBe(0.3);
+		const via = (net: string) => ({ net, x: 0, y: 0, diameter: 0.61, drill: 0.305 });
+		expect(fine(0.4, [], [via('GND'), via('GND')]).defaults.viaDiameter).toBe(0.5);
+		expect(fine(0.4, [], [via('GND'), via('LED')]).defaults.viaDiameter).toBe(0.61);
+	});
 });

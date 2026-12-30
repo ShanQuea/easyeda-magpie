@@ -109,6 +109,9 @@ export function loads(ctx: AnalysisContext): PowerBudget {
 		visiting.delete(net);
 		rail.typ = rail.loads.reduce((s, l) => s + l.typ, 0);
 		rail.peak = rail.loads.reduce((s, l) => s + l.peak, 0);
+		const said = ctx.config.currents.get(net);
+		if (said !== undefined)
+			rail.peak = Math.max(rail.typ, said);
 		result.set(net, rail);
 		return rail;
 	};

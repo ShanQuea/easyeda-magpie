@@ -84,6 +84,12 @@ describe('pWR-003 电源脚没有供电', () => {
 		expect(run('PWR-003', board('DRV8316CTRGFR'))).toEqual([]);
 		expect(run('PWR-003', board('ADS1115IDGSR'))).toHaveLength(1);
 	});
+	it('降压芯片的 VCC 只接一颗电容是对的；没有开关脚的芯片照查', () => {
+		const board = (sw: string) => new SnapshotBuilder().ic('U2', { VIN: '12V', [sw]: 'BUCK_SW', VCC: 'BUCK_VCC', GND: 'GND' }, { mpn: 'MP2315GJ-Z' }).c('C6', '100nF', 'BUCK_VCC', 'GND').part('connector', 'J1', ['12V', 'GND']).build();
+		const about = (sw: string) => run('PWR-003', board(sw)).filter(f => f.nets.includes('BUCK_VCC'));
+		expect(about('SW')).toEqual([]);
+		expect(about('OUT')).toHaveLength(1);
+	});
 });
 
 describe('nET-001 近似网络名', () => {

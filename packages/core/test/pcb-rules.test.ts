@@ -1,11 +1,12 @@
 import type { Snapshot } from '@jlc-magpie/model';
+import type { MagpieConfig } from '../src';
 import { describe, expect, it } from 'vitest';
 import { builtinRules, review } from '../src';
 import { BoardBuilder, SnapshotBuilder } from './builder';
 
-function run(id: string, snapshot: Snapshot) {
+function run(id: string, snapshot: Snapshot, config?: MagpieConfig) {
 	const rule = builtinRules.find(r => r.id === id)!;
-	return review(snapshot, { rules: [rule] }).findings;
+	return review(snapshot, { rules: [rule], config }).findings;
 }
 
 function esp32() {
@@ -34,6 +35,20 @@ describe('pCB-001 电源走线太细', () => {
 	it('焊盘出线的短颈子、有铺铜的网络不算', () => {
 		expect(run('PCB-001', new BoardBuilder(esp32()).track('+3V3', 'top', 0, 0, 0.5, 0, 0.1).build())).toEqual([]);
 		expect(run('PCB-001', new BoardBuilder(esp32()).track('+3V3', 'top', 0, 0, 20, 0, 0.1).pour('+3V3').build())).toEqual([]);
+	});
+
+	it('粗线进密脚芯片，脚边收窄的那一小截不算；离开脚边还细就要报', () => {
+		const board = (long: number) => new BoardBuilder(esp32()).place('U2', 0, 0, { 1: [0, 0], 2: [0, -5] }).track('+3V3', 'top', 0, 0, long, 0, 0.1).track('+3V3', 'top', long, 0, 20, 0, 1.2).build();
+		expect(run('PCB-001', board(1.8))).toEqual([]);
+		expect(run('PCB-001', board(6))).toHaveLength(1);
+	});
+
+	it('说好这条线最多走多少，就按说好的查；但不能低于平均电流', () => {
+		const board = new BoardBuilder(esp32()).track('+3V3', 'top', 0, 0, 20, 0, 0.1).build();
+		expect(run('PCB-001', board, { currents: { '+3V3': 0.3 } })).toEqual([]);
+		expect(run('PCB-001', board, { currents: { '+3V3': 2 } })[0]?.text.zh).toContain('峰值 2A');
+		const hair = new BoardBuilder(esp32()).track('+3V3', 'top', 0, 0, 20, 0, 0.01).build();
+		expect(run('PCB-001', hair, { currents: { '+3V3': 0.001 } })).toHaveLength(1);
 	});
 });
 

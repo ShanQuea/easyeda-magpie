@@ -1,3 +1,4 @@
+import type { Board } from '@jlc-magpie/model';
 import type { AnalysisContext } from './engine/types';
 import { widthForCurrent } from './analyses/stackup';
 import { designConstraints } from './constraints';
@@ -77,6 +78,16 @@ const NAMED_PAIR_SUFFIXES = [
 	{ p: 'D+', n: 'D-' },
 ] as const;
 
+const FINE_PADS = 20;
+const FINE_PITCH = 0.5;
+const FINE_WIDTH = 0.1524;
+
+export function finestPitch(board: Board | undefined): number | undefined {
+	const all = (board?.components ?? []).filter(c => c.pads.length >= FINE_PADS).flatMap(c => c.pads.slice(1).map((p, i) => Math.hypot(p.x - c.pads[i]!.x, p.y - c.pads[i]!.y)));
+	const min = Math.min(...all.filter(d => d > 0.2));
+	return min <= FINE_PITCH + 0.01 ? min : undefined;
+}
+
 export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []): RoutingPlan {
 	const topo = ctx.get('topology');
 	const rails = ctx.get('rails');
@@ -87,15 +98,18 @@ export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []
 	const powerish = new Set([...c.widths.map(w => w.net), ...c.unknownVoltage, ...topo.netNames.filter(n => topo.isGround(n) || rails.voltageOf(n) || /^[+-][A-Z]/i.test(n))]);
 	const common = mostCommon(board?.tracks.filter(t => t.net && !powerish.has(t.net)).map(t => t.width));
 	const rules = board?.rules;
-	const width = Math.max(common ?? rules?.track?.default ?? 0.2, rules?.track?.min ?? 0);
+	const usual = Math.max(common ?? rules?.track?.default ?? 0.2, rules?.track?.min ?? 0);
+	const pitch = finestPitch(board);
+	const width = pitch !== undefined && !common ? Math.max(Math.min(usual, FINE_WIDTH), rules?.track?.min ?? 0) : usual;
 	if (!common && !rules?.track)
 		assumed.push('no tracks and no track width rule: signal width 0.2mm');
 	const clearance = rules?.clearance ?? Math.min(EASYEDA_DEFAULT_CLEARANCE, common ?? Infinity);
 	if (!rules?.clearance)
 		assumed.push(`no clearance rule in the project: ${clearance}mm (EasyEDA default 6mil${clearance < EASYEDA_DEFAULT_CLEARANCE ? ', lowered to the signal width already on the board' : ''})`);
-	const commonVia = mostCommonVia(board?.vias);
-	const viaDiameter = commonVia?.diameter ?? rules?.via?.diameter ?? Math.round((c.viaDrill + 2 * 0.15) * 100) / 100;
-	const viaDrill = commonVia?.drill ?? rules?.via?.drill ?? c.viaDrill;
+	const commonVia = mostCommonVia(pitch === undefined ? board?.vias : board?.vias.filter(v => v.net && !topo.isGround(v.net)));
+	const small = pitch !== undefined && !commonVia && rules?.via?.minDiameter && rules.via.minDrill ? { diameter: Math.min(rules.via.diameter ?? Infinity, Math.max(0.5, rules.via.minDiameter)), drill: Math.min(rules.via.drill ?? Infinity, Math.max(0.3, rules.via.minDrill)) } : undefined;
+	const viaDiameter = commonVia?.diameter ?? small?.diameter ?? rules?.via?.diameter ?? Math.round((c.viaDrill + 2 * 0.15) * 100) / 100;
+	const viaDrill = commonVia?.drill ?? small?.drill ?? rules?.via?.drill ?? c.viaDrill;
 	if (!commonVia && !rules?.via)
 		assumed.push(`no vias and no via rule: via ${viaDiameter}mm over a ${viaDrill}mm drill (0.15mm annular ring)`);
 
@@ -112,13 +126,13 @@ export function routingPlan(ctx: AnalysisContext, overrides: PlanOverride[] = []
 		if (topo.isGround(net))
 			set(net, 'ground', width, 'ground');
 		else if (rails.voltageOf(net))
-			set(net, 'power', width, `${rails.voltageOf(net)!.value}V rail`);
+			set(net, 'power', usual, `${rails.voltageOf(net)!.value}V rail`);
 	}
 	for (const net of [...c.unknownVoltage, ...topo.netNames.filter(n => /^[+-][A-Z]/i.test(n) && !rails.voltageOf(n))])
-		set(net, 'power', width, 'power, voltage unknown');
+		set(net, 'power', usual, 'power, voltage unknown');
 	for (const w of c.widths) {
 		const cls = w.why.startsWith('switch node') ? 'switch-node' : 'high-current';
-		set(w.net, cls, Math.max(width, w.outer), `${w.current.toPrecision(2)}A peak${w.lowerBound ? ' (lower bound)' : ''}, IPC-2221`, w.outer);
+		set(w.net, cls, Math.max(usual, w.outer), `${w.current.toPrecision(2)}A peak${w.lowerBound ? ' (lower bound)' : ''}, IPC-2221`, w.outer);
 	}
 	const pairs: PairPlan[] = [];
 	for (const d of c.diffPairs) {

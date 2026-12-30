@@ -16,7 +16,7 @@ export const analyses: { [K in AnalysisId]: AnalysisFn<K> } = {
 };
 
 export type { Layout, PlacedPad } from './layout';
-export { distance, ipc2221, trackLength } from './layout';
+export { atNarrowPad, distance, ipc2221, NECK_REACH, trackLength } from './layout';
 export type { LedPath } from './leds';
 export type { Load, PowerBudget, RailLoad } from './loads';
 export type { Rail, Rails } from './rails';

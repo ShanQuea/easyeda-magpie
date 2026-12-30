@@ -7,6 +7,7 @@ import { isSupplyPin, listRefs } from './util';
 
 const SERIES = new Set(['resistor', 'inductor', 'ferrite', 'diode', 'fuse', 'transistor']);
 const OWN_REGULATOR = { chip: /^DRV8/i, pin: /^(?:AVDD|DVDD|V3P3(?:OUT)?|VINT|VREG)$/i };
+const SWITCHER = { sw: /^(?:P?SW|LX|PH)\d*$/i, input: /^P?V?IN\d*$/i, pin: /^(?:VCC|VDD|INTVCC|VREG|BIAS)$/i };
 const SOURCE_KINDS = new Set(['connector', 'other', 'switch']);
 
 export default defineRule({
@@ -63,6 +64,8 @@ export default defineRule({
 				if (!pin.net || topo.isGround(pin.net) || !isConsumerSupply(pin))
 					continue;
 				if (OWN_REGULATOR.chip.test(c.mpn ?? '') && OWN_REGULATOR.pin.test(pin.name))
+					continue;
+				if (SWITCHER.pin.test(pin.name) && c.pins.some(p => SWITCHER.sw.test(p.name) && p.net) && c.pins.some(p => SWITCHER.input.test(p.name) && p.net && p.net !== pin.net) && isLocalBypass(c, pin, topo))
 					continue;
 				if (c.lcsc && bypass.has(`${c.lcsc}.${pin.number}`) && isLocalBypass(c, pin, topo))
 					continue;
