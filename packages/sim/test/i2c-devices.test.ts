@@ -57,3 +57,18 @@ describe('带电池的时钟芯片', () => {
 		expect(chip('pcf8563', true).read(2, 1)[0]! & 0x80).toBe(0x80);
 	});
 });
+
+describe('温湿度传感器', () => {
+	it('湿度拖到 100% 读出来还是满的，不会绕回 0', () => {
+		const device = [...createI2cDevices([{ address: 0x38, model: 'aht20' }], () => 1000, () => {}).values()][0]!;
+		const percent = (humidity: number) => {
+			device.set({ humidity });
+			device.start(true);
+			const d = Array.from({ length: 6 }, device.read);
+			return ((d[1]! << 12) | (d[2]! << 4) | (d[3]! >> 4)) / 1048576 * 100;
+		};
+		expect(percent(100)).toBeCloseTo(100, 2);
+		expect(percent(50)).toBeCloseTo(50, 2);
+		expect(percent(0)).toBe(0);
+	});
+});

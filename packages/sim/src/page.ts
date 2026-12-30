@@ -1,13 +1,18 @@
 import type { SimBoard } from './board';
 import { createAvr, readAvrFirmware } from './avr';
 import { createRp2040, readFirmware } from './chip';
+import { pinTrouble } from './chips';
+import { createCortexM3 } from './cortex-m3';
 import { createHardware, runFirmware } from './engine';
 import { createI2cDevices } from './i2c-devices';
 import { createMcu32, readMcu32Firmware } from './mcu32';
+import { isMcu32, MCU32 } from './mcu32-chips';
 import { simPage } from './page-script';
+import { createPinDevices } from './pin-devices';
 import { PYTHON_SHIMS } from './python';
 import { RP2040_BOOTROM_B64 } from './rp2040-bootrom';
 import { createRv32 } from './rv32';
+import { createTft } from './tft';
 import { mapTraceback, prepareFirmware } from './transform';
 
 export interface SimRuntime {
@@ -93,6 +98,29 @@ ul.pins { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 1
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .chipmark { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: #21262d; color: var(--muted); }
 .chipmark.on { background: #3a2a12; color: #ffb547; }
+.turn { display: flex; align-items: center; gap: 14px; margin: 8px 0; font-size: 13px; }
+.turn > div:last-child, .mover > div { display: grid; }
+.turn b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.turn small { color: var(--muted); font-size: 12px; }
+.dial { flex: none; position: relative; width: 76px; height: 76px; border-radius: 50%; cursor: grab; touch-action: none; transform: rotate(var(--turn, 0deg)); background: repeating-conic-gradient(#5b5f68 0 6deg, #33363d 6deg 12deg); box-shadow: 0 3px 10px rgba(0,0,0,.45); }
+.dial:active { cursor: grabbing; }
+.dial::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: linear-gradient(160deg, #6a6f79, #2a2d33); }
+.dial::after { content: ""; position: absolute; left: 50%; top: 10px; width: 5px; height: 15px; margin-left: -2.5px; border-radius: 3px; background: var(--accent); }
+.dial:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.movers { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+.mover { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.mover b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.mover.wrong b { color: #f85149; }
+.mover > i { flex: none; position: relative; display: block; width: 44px; height: 44px; border-radius: 6px; background: #26292f; box-shadow: inset 0 0 0 1px var(--line); }
+.servo > i { background: radial-gradient(circle at 50% 50%, #7d838e 0 5px, #3a3e46 5px 11px, #26292f 11px); }
+.servo > i > i { position: absolute; left: 50%; top: 50%; width: 7px; height: 24px; margin: -21px 0 0 -3.5px; border-radius: 4px; background: #f1efe9; transform-origin: 50% 21px; transform: rotate(var(--turn, 0deg)); transition: transform .12s linear; }
+.servo > i { --turn: 0deg; }
+.relay > i::before, .relay > i::after { content: ""; position: absolute; top: 25px; width: 7px; height: 7px; border-radius: 50%; background: #c9a35a; }
+.relay > i::before { left: 5px; }
+.relay > i::after { right: 5px; }
+.relay > i > i { position: absolute; left: 9px; top: 27px; width: 27px; height: 3px; border-radius: 2px; background: #f1efe9; transform-origin: 0 50%; transform: rotate(-28deg); transition: transform .08s; }
+.relay.on > i > i { transform: none; background: var(--accent); }
+.relay.on b { color: var(--accent); }
 .panel.fold h3 { cursor: pointer; }
 .panel.fold h3::after { content: " ▾"; }
 .panel.folded h3 { margin: 0; }
@@ -137,6 +165,9 @@ ul.pins { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 1
 .embed.few aside { flex-direction: row; justify-content: center; align-items: center; flex-wrap: wrap; gap: 10px 22px; padding: 4px 16px 18px; overflow: visible; }
 .embed.few .slider { width: 190px; margin: 0; }
 .embed .keys { margin: 0; justify-content: center; }
+.embed.rich .play .keys, .embed.rich .play .slider + .row { margin-top: 6px; }
+.embed.rich .movers { gap: 8px; }
+.embed.few .turn { margin: 0; }
 .embed .key { flex: none; min-height: 40px; font-size: 14px; }
 .embed button { border-color: transparent; }
 .embed .key.down { background: var(--accent); }
@@ -169,15 +200,26 @@ body.shaking .stage { animation: shake .06s linear infinite; }
 }
 `;
 
+const embedded = (html: string, id: string) => new RegExp(`<script id="${id}" type="application/json">([\\s\\S]*?)</script>`).exec(html)?.[1];
+
 export function renewSimPage(html: string): string {
-	const pick = (id: string) => new RegExp(`<script id="${id}" type="application/json">([\\s\\S]*?)</script>`).exec(html)?.[1];
 	try {
-		const board = JSON.parse(pick('board')!) as SimBoard;
-		const kept = JSON.parse(pick('runtime') ?? 'null') as { mjs?: string; wasm?: string; chip?: string } | null;
+		const board = readSimBoard(html)!;
+		const kept = JSON.parse(embedded(html, 'runtime') ?? 'null') as { mjs?: string; wasm?: string; chip?: string } | null;
 		return buildSimPage(board, kept ? { mjs: kept.mjs ?? '', wasm: kept.wasm ?? '', ...kept.chip && { rp2040: kept.chip, avr: kept.chip } } : undefined);
 	}
 	catch {
 		return html;
+	}
+}
+
+/** 存下来的试玩页里是哪块板子、什么程序 */
+export function readSimBoard(html: string): SimBoard | undefined {
+	try {
+		return JSON.parse(embedded(html, 'board')!) as SimBoard;
+	}
+	catch {
+		return undefined;
 	}
 }
 
@@ -188,6 +230,9 @@ export function buildSimPage(board: SimBoard, runtime?: SimRuntime): string {
 		`const mapTraceback = (${mapTraceback.toString()});`,
 		`const createHardware = (${createHardware.toString()});`,
 		`const createI2cDevices = (${createI2cDevices.toString()});`,
+		`const createTft = (${createTft.toString()});`,
+		`const createPinDevices = (${createPinDevices.toString()});`,
+		`const pinTrouble = (${pinTrouble.toString()});`,
 		`const runFirmware = (${runFirmware.toString()});`,
 		`const simPage = (${simPage.toString()});`,
 		`const shims = ${json(PYTHON_SHIMS)};`,
@@ -205,20 +250,21 @@ export function buildSimPage(board: SimBoard, runtime?: SimRuntime): string {
 						`const createAvr = (${createAvr.toString()});`,
 						'const chip = { name: "ATmega328P", cdn: "https://cdn.jsdelivr.net/npm/avr8js@0.21.1/+esm", accept: ".hex,.elf", read: readFirmware, create: (module, image, config) => createAvr(module, image, config, createI2cDevices) };',
 					]
-				: board.chip === 'stm32g030' || board.chip === 'ch32v003'
+				: isMcu32(board.chip)
 					? [
 							`const readFirmware = (${readMcu32Firmware.toString()});`,
-							`const createRv32 = (${createRv32.toString()});`,
+							...MCU32[board.chip].core === 'm3' ? [`const createCortexM3 = (${createCortexM3.toString()});`] : MCU32[board.chip].core === 'm0' ? [] : [`const createRv32 = (${createRv32.toString()});`],
 							`const createMcu32 = (${createMcu32.toString()});`,
-							`const chip = { name: ${json(board.chip === 'ch32v003' ? 'CH32V003' : 'STM32G030F6')}, cdn: ${json(board.chip === 'ch32v003' ? 'data:text/javascript,export default 0' : 'https://cdn.jsdelivr.net/npm/rp2040js@1.4.3/dist/esm/index.js')}, accept: ".hex,.elf,.bin", read: (bytes, name, zh) => readFirmware(bytes, name, zh, ${json(board.chip)}), create: (module, image, config) => createMcu32(module, image, config, createI2cDevices, createRv32) };`,
+							`const spec = ${json(MCU32[board.chip])};`,
+							`const chip = { name: spec.label, cdn: ${json(MCU32[board.chip].core === 'm0' ? 'https://cdn.jsdelivr.net/npm/rp2040js@1.4.3/dist/esm/index.js' : 'data:text/javascript,export default 0')}, accept: ".hex,.elf,.bin", read: (bytes, name, zh) => readFirmware(bytes, name, zh, spec), create: (module, image, config) => createMcu32(module, image, config, { spec, createDevices: createI2cDevices, ${{ m0: '', m3: 'createCortexM3', rv32ec: 'createRv32', rv32imac: 'createRv32' }[MCU32[board.chip].core]} }) };`,
 						]
 					: ['const chip = undefined;'],
-		'simPage(read("board"), read("runtime"), { prepareFirmware, mapTraceback, createHardware, createI2cDevices, runFirmware, shims, chip });',
+		'simPage(read("board"), read("runtime"), { prepareFirmware, mapTraceback, createHardware, createI2cDevices, createTft, createPinDevices, pinTrouble, runFirmware, shims, chip });',
 	].join('\n');
 	if (/<\/script/i.test(lib))
 		throw new Error('simulator script contains a closing script tag');
-	const micropython = !['atmega328p', 'stm32g030', 'ch32v003'].includes(board.chip ?? '');
-	const chipModule = board.chip === 'rp2040' || board.chip === 'stm32g030' ? runtime?.rp2040 : board.chip === 'atmega328p' ? runtime?.avr : undefined;
+	const micropython = board.chip !== 'atmega328p' && !isMcu32(board.chip);
+	const chipModule = board.chip === 'rp2040' || (isMcu32(board.chip) && MCU32[board.chip].core === 'm0') ? runtime?.rp2040 : board.chip === 'atmega328p' ? runtime?.avr : undefined;
 	const pageRuntime = runtime ? { ...micropython && { mjs: runtime.mjs, wasm: runtime.wasm }, ...chipModule && { chip: chipModule } } : null;
 	const title = board.title.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
 	return `<!DOCTYPE html>

@@ -6,9 +6,17 @@ export interface PlayJob {
 	/** 旋钮、感光这类模拟输入 */
 	knobs: Array<{ pin: number; name: string }>;
 	i2c: Array<{ address: number; model: string }>;
+	sensors?: Array<{ key: number; name: string; model: string; sliders: Array<{ key: string; name: string; min: number; max: number }> }>;
+	/** 人体感应 */
+	pirs?: Array<{ pin: number; name: string }>;
+	servos?: Array<{ pin: number; name: string }>;
+	/** 除了 I2C 和按键，板上还接了什么 */
+	wired?: import('./pin-devices').Wired;
+	limits?: import('./chips').PinLimits;
 	/** 蜂鸣器接的引脚：试闹钟时听它响没响 */
 	buzzers?: number[];
 	lights: boolean;
+	compiled?: { chip: string; data: string; strips: number[]; clock?: number };
 	zh: boolean;
 }
 
@@ -25,11 +33,15 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 	const { zh } = job;
 	const problems: string[] = [];
 	const seen: string[] = [];
-	const T = 3000;
+	let T = 3000;
+	let tapAt = 1000;
 	const began = Date.now();
 	let clockStart: HardwareConfig['clockStart'] = { at: Date.UTC(2026, 2, 4, 10, 8) };
 	let brightest = 0;
 	let failure: string | undefined;
+	/** 彩屏亮过没有；舵机收到过的频率 */
+	let screenOn = false;
+	const pulses = new Map<number, number>();
 
 	async function once(level: number, script?: (hw: Hardware) => void, until = T) {
 		const looks: string[] = [];
@@ -43,7 +55,20 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		/** 蜂鸣器从几毫秒响到几毫秒 */
 		const sounds: Array<[number, number]> = [];
 		let clock = () => 0;
-		const result = await run({ clock: 'virtual', clockStart, until, buttons: job.buttons.map(b => b.pin), i2c: job.i2c, onEvent: (e: SimEvent) => {
+		const scenes: string[] = [];
+		const drawing = new Map<string, { look: string; at: number }>();
+		/** 第一屏什么时候画完的 */
+		let ready: number | undefined;
+		const settle = (at: number) => {
+			for (const [id, frame] of drawing) {
+				if (at - frame.at < 60)
+					continue;
+				scenes.push(frame.look);
+				ready ??= frame.at;
+				drawing.delete(id);
+			}
+		};
+		const result = await run({ clock: 'virtual', clockStart, until, buttons: job.buttons.map(b => b.pin), i2c: job.i2c, wired: job.wired, adcBase: job.limits?.adcBase, onEvent: (e: SimEvent) => {
 			if (e.type === 'clock')
 				clocks.push(e);
 			if (e.type === 'oled')
@@ -59,7 +84,22 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 			const key = 'pin' in e ? `p${e.pin}` : e.type;
 			let look: string;
 			let strength: number | undefined;
-			if (e.type === 'neopixel') {
+			if (e.type === 'servo') {
+				pulses.set(e.pin, e.us ? e.hz : pulses.get(e.pin) ?? 0);
+				look = `${e.us}/${e.hz}`;
+			}
+			else if (e.type === 'tft') {
+				screenOn ||= e.on;
+				let hash = 0;
+				for (const c of e.pixels)
+					hash = (Math.imul(hash, 31) + c) | 0;
+				look = `${e.id}${e.on}${hash}`;
+				if (now[key] !== look) {
+					settle(clock());
+					drawing.set(e.id, { look, at: clock() });
+				}
+			}
+			else if (e.type === 'neopixel') {
 				look = JSON.stringify(e.colors);
 				strength = Math.max(0, ...e.colors.flat()) / 255;
 			}
@@ -96,9 +136,12 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		}, line => prints.push(line));
 		if (!result.ok)
 			failure ??= result.error ?? 'Error';
+		settle(until);
+		if (drawing.size)
+			scenes.push('...');
 		/** a 到 b 毫秒之间一共响了多久 */
 		const heard = (a: number, b: number) => sounds.reduce((sum, [from, to]) => sum + Math.max(0, Math.min(to, b) - Math.max(from, a)), 0);
-		return { looks, prints, switches, on, words: [...words], clocks, heard };
+		return { looks, scenes, ready, prints, switches, on, words: [...words], clocks, heard };
 	}
 	const same = (a: string[], b: string[]) => {
 		const n = Math.min(a.length, b.length);
@@ -107,9 +150,10 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 			i++;
 		return i === Math.max(a.length, b.length) || (n >= 20 && i >= n * 0.9);
 	};
+	const alike = (a: { looks: string[]; scenes: string[] }, b: { looks: string[]; scenes: string[] }) => same(a.looks, b.looks) && a.scenes.join() === b.scenes.join();
 	const press = (pin: number, ms: number) => (hw: Hardware) => {
-		hw.at(1000, () => hw.press(pin, true));
-		hw.at(1000 + ms, () => hw.press(pin, false));
+		hw.at(tapAt, () => hw.press(pin, true));
+		hw.at(tapAt + ms, () => hw.press(pin, false));
 	};
 	const finish = (): PlayResult => {
 		if (failure)
@@ -118,12 +162,17 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 	};
 
 	const levels = job.knobs.length ? [1000, 64000] : [32768];
-	const idle = [];
+	const idle: Array<Awaited<ReturnType<typeof once>>> = [];
+	if (job.wired?.screens?.length) {
+		const first = await once(levels[0]!, undefined, 8000);
+		tapAt = Math.max(1000, Math.ceil((first.ready ?? 0) + 200));
+		T = tapAt + 2000;
+	}
 	for (const level of levels)
 		idle.push(await once(level));
 	if (failure)
 		return finish();
-	const steady = same((await once(levels[0]!)).looks, idle[0]!.looks);
+	const steady = alike(await once(levels[0]!), idle[0]!);
 
 	const idleButtons: string[] = [];
 	let works = false;
@@ -133,10 +182,10 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		let printed = false;
 		for (const [i, level] of levels.entries()) {
 			const quick = await once(level, press(b.pin, 100));
-			tap ||= !same(quick.looks, idle[i]!.looks);
+			tap ||= !alike(quick, idle[i]!);
 			printed ||= quick.prints.length > idle[i]!.prints.length;
 			if (!tap)
-				held ||= !same((await once(level, press(b.pin, 1500))).looks, idle[i]!.looks);
+				held ||= !alike(await once(level, press(b.pin, 1500)), idle[i]!);
 		}
 		works ||= tap || held || printed;
 		if (tap)
@@ -152,7 +201,7 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 		const others = (hw: Hardware) => job.knobs.forEach(o => o.pin !== k.pin && hw.setAdc(o.pin, 32768));
 		const low = await once(1000, others);
 		const high = await once(64000, others);
-		if (same(low.looks, high.looks) && same(low.prints, high.prints))
+		if (alike(low, high) && same(low.prints, high.prints))
 			problems.push(zh ? `${k.name} 从最低拉到最高，板子没有任何变化` : `Moving ${k.name} from lowest to highest changes nothing`);
 		else
 			seen.push(zh ? `${k.name} 最低时灯${low.on ? '亮' : '灭'}，最高时灯${high.on ? '亮' : '灭'}` : `${k.name}: lights ${low.on ? 'on' : 'off'} at the lowest, ${high.on ? 'on' : 'off'} at the highest`);
@@ -167,8 +216,56 @@ export async function playThrough(job: PlayJob, run: Run): Promise<PlayResult> {
 			problems.push(zh ? `${k.name} 在临界处时灯会来回闪（扫一遍开关了 ${swept.switches} 次）。开和关用两个不同的门槛` : `The lights flicker while ${k.name} is near the threshold (${swept.switches} switches in one sweep). Use separate on and off thresholds`);
 	}
 
+	const early = () => Date.now() - began < 25_000;
+	const reacts = async (script: (hw: Hardware) => void, base = idle[0]!) => {
+		const r = await once(levels[0]!, script);
+		return !alike(r, base) || !same(r.prints, base.prints);
+	};
+	for (const s of steady ? job.sensors ?? [] : []) {
+		const works: string[] = [];
+		const still: string[] = [];
+		for (const k of s.sliders) {
+			if (!early())
+				break;
+			const low = await once(levels[0]!, hw => hw.setSensor(s.key, { [k.key]: k.min }));
+			if (await reacts(hw => hw.setSensor(s.key, { [k.key]: k.key === 'angle' ? 180 : k.max }), low))
+				works.push(k.name);
+			else
+				still.push(k.name);
+		}
+		if (!works.length && s.model === 'mpu6050' && early() && await reacts(hw => [1000, 1700].forEach(t => hw.at(t, () => hw.setSensor(s.key, { shake: 1 })))))
+			works.push(zh ? '晃一下' : 'shaking');
+		if (works.length) {
+			seen.push(zh ? `${s.name}：拖「${works.join('、')}」有反应` : `${s.name}: reacts to ${works.join(', ')}`);
+			if (still.length)
+				seen.push(zh ? `${s.name}：拖「${still.join('、')}」屏幕、灯、声音都没变，本来要显示它的话就是没显示出来` : `${s.name}: moving ${still.join(', ')} changes nothing; if the board should show it, it does not`);
+		}
+		else if (early()) {
+			problems.push(zh ? `${s.name} 的值从头拖到尾，板子没有任何变化` : `Moving the readings of ${s.name} from end to end changes nothing`);
+		}
+	}
+	for (const p of steady ? job.pirs ?? [] : []) {
+		if (!early())
+			break;
+		if (await reacts(press(p.pin, 1800)))
+			seen.push(zh ? `${p.name}：有人走过时有反应` : `${p.name}: reacts when someone walks by`);
+		else
+			problems.push(zh ? `${p.name} 感应到人，板子没有任何变化。它有人的时候输出高电平` : `Nothing happens when ${p.name} detects someone. Its output goes high`);
+	}
+	if (job.wired?.screens?.length && !screenOn)
+		problems.push(zh ? '彩屏一直是黑的：看看 SPI 的时钟、数据脚和 DC、CS、复位脚是不是板上接的那几只，有没有发 0x11（叫醒）和 0x29（打开显示）' : 'The colour display stays dark: check that the SPI clock and data pins and DC, CS and reset match the board, and that 0x11 (wake) and 0x29 (display on) are sent');
+	for (const s of job.servos ?? []) {
+		const hz = pulses.get(s.pin);
+		if (hz === undefined)
+			seen.push(zh ? `${s.name} 一直没收到信号` : `${s.name} never got a signal`);
+		else if (hz && (hz < 35 || hz > 350))
+			problems.push(zh ? `${s.name} 收到的信号是 ${Math.round(hz)} Hz，舵机只认 50 Hz 左右，不会动：PWM 的 freq 设成 50` : `${s.name} gets ${Math.round(hz)} Hz but a servo needs about 50 Hz: set the PWM freq to 50`);
+		else if (hz)
+			seen.push(zh ? `${s.name} 会动` : `${s.name} moves`);
+	}
+
 	const chip = job.i2c.find(d => /^(?:ds3231|ds1307|pcf8563)$/.test(d.model));
-	const handy = chip && Date.now() - began < 25_000 ? await tryClock(chip.address) : [];
+	const handy = chip && early() ? await tryClock(chip.address) : [];
 	for (const name of idleButtons.filter(n => !handy.includes(n)))
 		(works || handy.length ? seen : problems).push(zh ? `按 ${name} 没有任何反应` : `Pressing ${name} does nothing`);
 

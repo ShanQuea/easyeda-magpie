@@ -80,6 +80,109 @@ describe('从网表认接线', () => {
 	});
 });
 
+describe('更多主控和外设', () => {
+	const mcu = (mpn: string, pins: Array<[string, string]>) => part('U1', 'ic', undefined, [['1', 'GND', 'GND'], ...pins.map(([name, net], i): [string, string, string] => [String(i + 2), name, net])], mpn);
+	const button = part('SW1', 'switch', undefined, [['1', '1', 'KEY'], ['3', '3', 'GND']]);
+	const wire = (...parts: Component[]) => findWiring(parts, builtinLibrary());
+	const found = (w: ReturnType<typeof wire>) => Object.fromEntries(w.devices.slice(1).map(d => [d.instance, [d.model, d.pins]]));
+
+	it('eSP32 一家和 Pico 2 都认得，脚名各写各的也行', () => {
+		for (const [mpn, name, model, gpio] of [
+			['ESP32-S3-WROOM-1U-N16R8', 'IO12', 'esp32-s3', 12],
+			['ESP32-S3-WROOM-1-N8', 'TXD0', 'esp32-s3', 43],
+			['ESP32-WROOM-32E-N4', 'SENSOR_VP', 'esp32', 36],
+			['ESP32 DevKit V1', 'D13', 'esp32', 13],
+			['ESP32-C6-WROOM-1-N8', 'RXD0', 'esp32-c6', 17],
+			['ESP32-S2-WROOM', 'IO33', 'esp32-s2', 33],
+			['ESP32-C3-MINI-1', 'IO9', 'esp32-c3', 9],
+			['Raspberry Pi Pico 2', 'GP15', 'rp2350', 15],
+			['Raspberry Pi Pico W', 'GP15', 'rp2040', 15],
+		] as const) {
+			const w = wire(mcu(mpn, [[name, 'KEY'], ['IO5', 'SPARE']]), button);
+			expect([mpn, w.mcu?.model, w.devices[1]?.pins.KEY]).toEqual([mpn, model, gpio]);
+		}
+		expect(wire(part('U9', 'ic', undefined, [['1', 'TXD', 'KEY']], 'CH340C 适合 ESP32 下载'), button).mcu).toBeUndefined();
+		expect(wire(mcu('ESP32-C5', [['IO1', 'KEY']]), button).mcu).toBeUndefined();
+	});
+
+	it('用错脚、地址撞车，还没跑程序就说', () => {
+		const led = part('D1', 'led', undefined, [['1', 'K', 'GND'], ['2', 'A', 'OUT']]);
+		expect(wire(mcu('ESP32-WROOM-32E', [['IO34', 'OUT']]), led).problems).toEqual([expect.stringMatching(/D1 接错了脚：ESP32 的 GPIO34 只能当输入/)]);
+		expect(wire(mcu('ESP32-WROOM-32E', [['IO34', 'KEY']]), button).problems).toEqual([]);
+		expect(wire(mcu('ESP32-S3-WROOM-1-N16R8', [['IO36', 'OUT']]), led).problems.join()).toMatch(/GPIO36 用在了片内的大内存上/);
+		expect(wire(mcu('ESP32-S3-WROOM-1-N8', [['IO36', 'OUT']]), led).problems).toEqual([]);
+		const bus = [['IO8', 'SDA'], ['IO9', 'SCL']] as Array<[string, string]>;
+		const gyro = (ad0: string) => part('U2', 'ic', undefined, [['1', 'VCC', '3V3'], ['2', 'SDA', 'SDA'], ['3', 'SCL', 'SCL'], ['4', 'AD0', ad0], ['5', 'GND', 'GND']], 'MPU-6050');
+		const clock = part('U3', 'ic', undefined, [['1', 'VCC', '3V3'], ['2', 'SDA', 'SDA'], ['3', 'SCL', 'SCL'], ['5', 'GND', 'GND']], 'DS3231MZ+');
+		expect(wire(mcu('ESP32-S3-WROOM-1', bus), gyro('GND'), clock).problems).toEqual([expect.stringMatching(/U2 和 U3 .*0x68，会打架/)]);
+		const moved = wire(mcu('ESP32-S3-WROOM-1', bus), gyro('3V3'), clock);
+		expect(moved.problems).toEqual([]);
+		expect(moved.devices.find(d => d.model === 'mpu6050')?.address).toBe(0x69);
+	});
+
+	it('下载口和屏幕接口是同一种排针，不当成没接上的屏幕', () => {
+		const swd = part('H1', 'connector', 'C2691448', [['1', '1', '3V3'], ['2', '2', 'MCU_SWDIO'], ['3', '3', 'MCU_SWCLK'], ['4', '4', 'GND']]);
+		const w = wire(mcu('STM32F103C8T6', [['PB6', 'SCL'], ['PB7', 'SDA']]), swd);
+		expect(w.problems).toEqual([]);
+		expect(found(w)).toEqual({});
+	});
+
+	it('插在排针上的模块看网络名：彩屏、舵机、超声波、人体感应、DHT', () => {
+		const header = (ref: string, ...nets: string[]) => part(ref, 'connector', undefined, nets.map((n, i): [string, string, string] => [String(i + 1), String(i + 1), n]));
+		const w = wire(
+			mcu('ESP32-WROOM-32E', [['IO18', 'LCD_SCK'], ['IO23', 'LCD_MOSI'], ['IO2', 'LCD_DC'], ['IO4', 'LCD_RST'], ['IO13', 'ARM_SERVO'], ['IO12', 'SERVO2'], ['IO14', 'SONAR_TRIG'], ['IO27', 'ECHO_3V'], ['IO26', 'DHT_DATA'], ['IO25', 'PIR_OUT'], ['IO22', 'UART_TX']]),
+			header('J1', 'GND', '3V3', 'LCD_SCK', 'LCD_MOSI', 'LCD_RST', 'LCD_DC', 'GND', '3V3'),
+			header('J2', 'ARM_SERVO', '5V', 'GND', 'SERVO2', '5V', 'GND'),
+			header('J3', '5V', 'SONAR_TRIG', 'SONAR_ECHO', 'GND'),
+			// 回波是 5V 的，分压以后才进主控
+			part('R1', 'resistor', undefined, [['1', '1', 'SONAR_ECHO'], ['2', '2', 'ECHO_3V']]),
+			part('R2', 'resistor', undefined, [['1', '1', 'ECHO_3V'], ['2', '2', 'GND']]),
+			header('J4', '3V3', 'DHT_DATA', 'GND'),
+			part('R3', 'resistor', undefined, [['1', '1', '3V3'], ['2', '2', 'DHT_DATA']]),
+			header('J5', '5V', 'PIR_OUT', 'GND'),
+			header('J6', 'UART_TX', '3V3', 'GND'),
+		);
+		expect(w.problems).toEqual([]);
+		expect(found(w)).toEqual({
+			J1: ['tft', { SCK: 18, MOSI: 23, DC: 2, RST: 4 }],
+			J2: ['servo', { IO: 13 }],
+			J2_2: ['servo', { IO: 12 }],
+			J3: ['hcsr04', { TRIG: 14, ECHO: 27 }],
+			J4: ['dht11', { IO: 26 }],
+			J5: ['pir', { IO: 25 }],
+		});
+		const board = layoutSimBoard(w.devices, { title: '什么都有', firmware: '', locale: 'zh' });
+		expect(board.wired).toEqual({ highs: [25], echoes: [{ trig: 14, echo: 27 }], dhts: [{ pin: 26, model: 'dht11' }], servos: [13, 12], screens: [{ id: 'J1', dc: 2, sck: 18, mosi: 23, rst: 4 }] });
+		expect(board.limits?.name).toBe('ESP32');
+		expect(board.parts.find(p => p.id === 'J3')).toMatchObject({ kind: 'sensor', address: 256 + 27, title: '超声波测距', sliders: [{ key: 'distance' }] });
+	});
+
+	it('高低电平不搞反：继电器走三极管、ULN2003，接电源的按键，拉低才亮的灯', () => {
+		const u = mcu('ESP32-S3-WROOM-1', [['IO4', 'RLY'], ['IO5', 'RLY2'], ['IO6', 'KEY'], ['IO7', 'LED_K']]);
+		const coil = (ref: string, net: string) => part(ref, 'other', undefined, [['1', '1', '5V'], ['2', '2', net], ['3', 'COM', 'L'], ['4', 'NO', 'L1']], 'SRD-05VDC-SL-C 继电器');
+		const w = wire(
+			u,
+			coil('K1', 'COIL1'),
+			part('Q1', 'transistor', undefined, [['1', 'B', 'QB'], ['2', 'E', 'GND'], ['3', 'C', 'COIL1']]),
+			part('R1', 'resistor', undefined, [['1', '1', 'RLY'], ['2', '2', 'QB']]),
+			coil('K2', 'COIL2'),
+			part('U4', 'ic', undefined, [['1', '1B', 'RLY2'], ['16', '1C', 'COIL2'], ['8', 'E', 'GND'], ['9', 'COM', '5V']], 'ULN2003A 继电器驱动'),
+			part('SW1', 'switch', undefined, [['1', '1', 'KEY'], ['3', '3', '3V3']]),
+			part('R2', 'resistor', undefined, [['1', '1', 'KEY'], ['2', '2', 'GND']]),
+			part('D1', 'led', undefined, [['1', 'K', 'LED_K'], ['2', 'A', 'LED_A']]),
+			part('R3', 'resistor', undefined, [['1', '1', '3V3'], ['2', '2', 'LED_A']]),
+			// 位号叫 K 的按键不是继电器
+			part('K3', 'switch', undefined, [['1', '1', 'KEY'], ['3', '3', 'GND']]),
+		);
+		expect(w.problems).toEqual([]);
+		expect(found(w)).toEqual({ K1: ['relay', { IO: 4 }], K2: ['relay', { IO: 5 }], SW1: ['button', { KEY: 6 }], K3: ['button', { KEY: 6 }], D1: ['led', { IO: 7 }] });
+		const board = layoutSimBoard(w.devices, { title: '', firmware: '', locale: 'zh' });
+		expect(board.parts.find(p => p.id === 'SW1')).toMatchObject({ high: true });
+		expect(board.parts.find(p => p.id === 'D1')).toMatchObject({ low: true });
+		expect(board.parts.find(p => p.id === 'K1')).not.toHaveProperty('low');
+	});
+});
+
 describe('3D 场景打包', () => {
 	it('板子、板上的件、要模拟的板外件留下，远处无关的件不要', async () => {
 		const quad = (x0: number, y0: number, x1: number, y1: number, z: number) => [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];

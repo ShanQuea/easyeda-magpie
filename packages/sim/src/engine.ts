@@ -3,6 +3,8 @@ export type SimEvent
 		| { type: 'pwm'; pin: number; freq: number; duty: number }
 		| { type: 'neopixel'; pin: number; colors: number[][] }
 		| { type: 'oled'; address: number; width: number; height: number; data: string; on: boolean; contrast: number; invert: boolean; words?: string[] }
+		| { type: 'tft'; id: string; width: number; height: number; pixels: Uint16Array; on: boolean; round?: boolean }
+		| { type: 'servo'; pin: number; us: number; hz: number }
 		| { type: 'clock'; address: number; at: number; was: number }
 		| { type: 'uart'; id: number; text: string }
 		| { type: 'reset' };
@@ -19,17 +21,26 @@ export interface HardwareConfig {
 	createDevices?: typeof import('./i2c-devices').createI2cDevices;
 	/** 上电时时钟芯片走到哪了 */
 	clockStart?: import('./i2c-devices').ClockStart;
+	/** 除了 I2C 和按键，板上还接了什么 */
+	wired?: import('./pin-devices').Wired;
+	createTft?: typeof import('./tft').createTft;
+	pinTrouble?: (pin: number, use: 'in' | 'out' | 'adc') => string | undefined;
+	adcBase?: number;
 	onEvent?: (event: SimEvent) => void;
 }
+
+export type SensorValues = Record<string, number>;
 
 export interface Hardware {
 	simhw: Record<string, (...args: any[]) => unknown>;
 	now: () => number;
 	press: (pin: number, down: boolean) => void;
 	setAdc: (pin: number, value: number) => void;
-	setSensor: (address: number, values: { temperature?: number; humidity?: number; time?: number; skip?: number }) => void;
+	setSensor: (key: number, values: SensorValues) => void;
 	/** 虚拟时钟到 t 毫秒时执行 */
 	at: (t: number, run: () => void) => void;
+	/** 彩屏还没发出去的画面发出去 */
+	flush: () => void;
 	stop: () => void;
 	stopped: () => boolean;
 	pins: Map<number, { mode: number; pull: number; out: number; edges: string; watched: boolean }>;
@@ -38,11 +49,21 @@ export interface Hardware {
 
 export function createHardware(config: HardwareConfig): Hardware {
 	const virtual = config.clock === 'virtual';
-	const start = Date.now();
+	const start = performance.now();
 	let virtualNow = 0;
 	let lastPause = 0;
 	let halted = false;
-	const now = () => (virtual ? virtualNow : Date.now() - start);
+	let skew = 0;
+	const real = () => performance.now() - start + skew;
+	let echo: { pin: number; t: number; rise: number; fall: number; idle: number } | undefined;
+	const now = () => (echo ? echo.t : virtual ? virtualNow : real());
+	const endEcho = (t: number) => {
+		echo = undefined;
+		if (virtual)
+			virtualNow = Math.max(virtualNow, t);
+		else
+			skew += t - real();
+	};
 	const emit = (event: SimEvent) => {
 		try {
 			config.onEvent?.(event);
@@ -51,14 +72,29 @@ export function createHardware(config: HardwareConfig): Hardware {
 	};
 	const pins: Hardware['pins'] = new Map();
 	const pressed = new Set<number>();
-	const buttons = new Set(config.buttons ?? []);
+	const highs = new Set(config.wired?.highs ?? []);
+	const buttons = new Set([...config.buttons ?? [], ...highs]);
+	const echoes = new Map((config.wired?.echoes ?? []).map(e => [e.trig, e.echo]));
+	const dhts = new Map((config.wired?.dhts ?? []).map(d => [d.pin, d.model]));
+	const servos = new Set(config.wired?.servos ?? []);
+	/** 接在引脚上的传感器现在的值 */
+	const ambient = new Map<number, SensorValues>();
+	const screens = (config.wired?.screens ?? []).flatMap(wiring => (config.createTft ? [{ wiring, tft: config.createTft(wiring, emit) }] : []));
+	let painted = -1e9;
+	const flush = (force = false) => {
+		if (!screens.length || (!force && now() - painted < 30))
+			return;
+		painted = now();
+		for (const s of screens)
+			s.tft.flush();
+	};
 	const adc = new Map<number, number>();
 	const neopixels = new Map<number, number[][]>();
 	const timers: Array<{ t: number; run: () => void }> = [];
 	const sensors = new Map<number, { model: string; temperature: number; humidity: number; measuring: number; reg: number }>();
 	for (const device of config.i2c ?? [])
 		sensors.set(device.address, { model: device.model, temperature: 25, humidity: 50, measuring: -1, reg: 0 });
-	const clocks = config.createDevices?.((config.i2c ?? []).filter(d => /^(?:ds3231|ds1307|pcf8563)$/.test(d.model)), now, emit, config.clockStart);
+	const clocks = config.createDevices?.((config.i2c ?? []).filter(d => d.model !== 'aht20' && d.model !== 'ssd1306'), now, emit, config.clockStart);
 	/** 这一屏写了哪些字 */
 	let words: string[] = [];
 
@@ -74,6 +110,10 @@ export function createHardware(config: HardwareConfig): Hardware {
 		const p = pin(id);
 		if (p.mode === 3 || p.mode === 7)
 			return p.out;
+		if (echo?.pin === id)
+			return echo.t >= echo.rise && echo.t < echo.fall ? 1 : 0;
+		if (highs.has(id))
+			return pressed.has(id) ? 1 : 0;
 		if (buttons.has(id) && pressed.has(id))
 			return 0;
 		if (p.pull === 2)
@@ -103,6 +143,12 @@ export function createHardware(config: HardwareConfig): Hardware {
 		stopped: () => halted,
 		reset: () => emit({ type: 'reset' }),
 		sleep: (ms: number) => {
+			flush();
+			if (echo && !pin(echo.pin).watched) {
+				echo.t += Math.max(0, Number(ms) || 0);
+				if (echo.t >= echo.fall)
+					endEcho(echo.t);
+			}
 			if (virtual) {
 				virtualNow += Math.max(0, Number(ms) || 0);
 				runTimers();
@@ -111,6 +157,12 @@ export function createHardware(config: HardwareConfig): Hardware {
 			return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
 		},
 		pause: () => {
+			flush();
+			if (echo) {
+				if (++echo.idle < 400)
+					return null;
+				endEcho(Math.max(echo.t, echo.fall));
+			}
 			if (virtual) {
 				virtualNow += 1;
 				runTimers();
@@ -121,6 +173,9 @@ export function createHardware(config: HardwareConfig): Hardware {
 			lastPause = now();
 			return new Promise(resolve => setTimeout(resolve, 0));
 		},
+		/** 引脚能不能这么用：能就是空串 */
+		pin_check: (id: number, use: 'in' | 'out' | 'adc') => config.pinTrouble?.(id, use) ?? '',
+		adc_pin: (id: number) => (config.adcBase !== undefined && id < 4 ? config.adcBase + id : id),
 		pin_mode: (id: number, mode: number, pull: number) => {
 			const p = pin(id);
 			if (mode !== -1)
@@ -136,17 +191,80 @@ export function createHardware(config: HardwareConfig): Hardware {
 				p.mode = 3;
 			if (before !== p.out && p.watched)
 				p.edges += p.out ? 'R' : 'F';
+			const listen = echoes.get(id);
+			if (listen !== undefined && before && !p.out && !echo) {
+				const rise = now() + 0.45;
+				echo = { pin: listen, t: now(), rise, fall: rise + (ambient.get(256 + listen)?.distance ?? 50) * 0.0583, idle: 0 };
+			}
+			for (const s of screens) {
+				if (s.wiring.rst === id && !p.out)
+					s.tft.reset();
+			}
 			emit({ type: 'pin', pin: id, value: p.out });
 		},
-		pin_read: (id: number) => level(id),
+		pin_read: (id: number) => {
+			const value = level(id);
+			if (echo?.pin === id) {
+				echo.idle = 0;
+				const edge = echo.t < echo.rise ? echo.rise : echo.fall;
+				if (echo.t >= echo.fall)
+					endEcho(echo.t);
+				else
+					echo.t += Math.max(0.004, (edge - echo.t) / 50);
+			}
+			return value;
+		},
+		pulse: (id: number, want: number, timeout: number) => {
+			if (echo?.pin !== id || !want)
+				return -2;
+			const { rise, fall } = echo;
+			const us = Math.round((fall - rise) * 1000);
+			endEcho(Math.min(fall, rise + timeout / 1000));
+			return us > timeout ? -1 : us;
+		},
+		dht: (id: number) => {
+			const model = dhts.get(id);
+			if (!model)
+				return null;
+			const { temperature: t = 25, humidity = 50 } = ambient.get(256 + id) ?? {};
+			const h = Math.max(0, Math.min(100, humidity));
+			const tenth = Math.round(Math.abs(t) * 10);
+			const out = model === 'dht11'
+				? [Math.round(h), 0, Math.floor(tenth / 10), (tenth % 10) | (t < 0 ? 0x80 : 0)]
+				: [Math.round(h * 10) >> 8, Math.round(h * 10) & 255, (tenth >> 8) | (t < 0 ? 0x80 : 0), tenth & 255];
+			return toHex([...out, out.reduce((a, b) => a + b, 0) & 255]);
+		},
+		spi_write: (sck: number, mosi: number, hex: string) => {
+			for (const { wiring, tft } of screens) {
+				const other = (mine: number | undefined, used: number) => mine !== undefined && used >= 0 && mine !== used;
+				if (other(wiring.sck, sck) || other(wiring.mosi, mosi) || (wiring.cs !== undefined && pin(wiring.cs).mode === 3 && pin(wiring.cs).out))
+					continue;
+				const data = !!pin(wiring.dc).out;
+				const text = String(hex);
+				const digit = (i: number) => {
+					const c = text.charCodeAt(i);
+					return c < 58 ? c - 48 : c - 87;
+				};
+				for (let i = 0; i + 1 < text.length; i += 2)
+					tft.write((digit(i) << 4) | digit(i + 1), data);
+			}
+		},
 		pin_edges: (id: number) => {
 			const p = pin(id);
 			p.watched = true;
+			if (echo?.pin === id) {
+				if (echo.t < echo.rise) {
+					echo.t = echo.rise;
+					return 'R';
+				}
+				endEcho(echo.fall);
+				return 'F';
+			}
 			const edges = p.edges;
 			p.edges = '';
 			return edges;
 		},
-		pwm: (id: number, freq: number, duty: number) => emit({ type: 'pwm', pin: id, freq, duty }),
+		pwm: (id: number, freq: number, duty: number) => emit(servos.has(id) ? { type: 'servo', pin: id, us: Math.round(duty / freq * 1e6), hz: freq } : { type: 'pwm', pin: id, freq, duty }),
 		adc: (id: number) => adc.get(id) ?? 32768,
 		neopixel_init: (id: number, n: number) => {
 			neopixels.set(id, Array.from({ length: n }, () => [0, 0, 0]));
@@ -189,7 +307,7 @@ export function createHardware(config: HardwareConfig): Hardware {
 			}
 			if (device.model === 'aht20') {
 				const busy = device.measuring >= 0 && now() - device.measuring < 75 ? 0x80 : 0;
-				const rh = Math.round(Math.min(100, Math.max(0, device.humidity)) / 100 * 1048576);
+				const rh = Math.min(0xFFFFF, Math.round(Math.min(100, Math.max(0, device.humidity)) / 100 * 1048576));
 				const t = Math.round((Math.min(85, Math.max(-40, device.temperature)) + 50) / 200 * 1048576);
 				const raw = [busy | 0x18, (rh >> 12) & 255, (rh >> 4) & 255, ((rh & 15) << 4) | ((t >> 16) & 15), (t >> 8) & 255, t & 255];
 				let crc = 0xFF;
@@ -235,14 +353,16 @@ export function createHardware(config: HardwareConfig): Hardware {
 			adc.set(id, Math.max(0, Math.min(65535, Math.round(value))));
 		},
 		setSensor: (address, values) => {
+			ambient.set(address, { ...ambient.get(address), ...values });
 			const device = sensors.get(address);
 			if (device)
 				Object.assign(device, values);
-			clocks?.get(address)?.set(values as Record<string, number>);
+			clocks?.get(address)?.set(values);
 		},
 		at: (t, run) => {
 			timers.push({ t, run });
 		},
+		flush: () => flush(true),
 		stop: () => {
 			halted = true;
 		},
@@ -286,6 +406,7 @@ export async function runFirmware(
 	}
 	try {
 		await mp.runPythonAsync(prepared.code);
+		hw.flush();
 		return { ok: true };
 	}
 	catch (error) {

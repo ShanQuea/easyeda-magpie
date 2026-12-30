@@ -82,6 +82,58 @@ export function prepareFirmware(source: string): PreparedFirmware {
 	origin = withYieldsOrigin;
 
 	const asyncNames = new Set<string>();
+	const classes: Array<{ name: string; base: string; from: number; to: number; indent: number }> = [];
+	for (let i = 0; i < lines.length; i++) {
+		const cls = /^(\s*)class\s+(\w+)((?:[^\w:][^:]*)?):/.exec(lines[i]!);
+		if (!cls)
+			continue;
+		let to = i + 1;
+		while (to < lines.length && (!isCode(lines[to]!) || indentOf(lines[to]!) > cls[1]!.length))
+			to++;
+		classes.push({ name: cls[2]!, base: /[\w.]+/.exec(cls[3]!)?.[0] ?? '', from: i, to, indent: cls[1]!.length });
+	}
+	const slowClasses = new Set<string>();
+	const closing = (line: string, open: number) => {
+		let depth = 0;
+		let quote = '';
+		for (let i = open; i < line.length; i++) {
+			const c = line[i]!;
+			if (quote) {
+				if (c === '\\')
+					i++;
+				else if (c === quote)
+					quote = '';
+			}
+			else if (c === '"' || c === '\'') {
+				quote = c;
+			}
+			else if (c === '(') {
+				depth++;
+			}
+			else if (c === ')' && !--depth) {
+				return i;
+			}
+		}
+		return -1;
+	};
+	const headOf = (line: string, at: number) => {
+		let i = at;
+		while (i > 1 && line[i - 1] === '.') {
+			i--;
+			while (i > 0 && /[\w)\]]/.test(line[i - 1]!)) {
+				const close = line[i - 1]!;
+				i--;
+				if (close === ')' || close === ']') {
+					const open = close === ')' ? '(' : '[';
+					for (let depth = 1; i > 0 && depth;) {
+						i--;
+						depth += line[i] === close ? 1 : line[i] === open ? -1 : 0;
+					}
+				}
+			}
+		}
+		return i;
+	};
 	for (let round = 0; round < 12; round++) {
 		let changed = false;
 		for (let i = 0; i < lines.length; i++) {
@@ -108,6 +160,18 @@ export function prepareFirmware(source: string): PreparedFirmware {
 				}
 				return /\bawait\b/.test(line);
 			});
+			if (awaits && (def[3] === '__init__' || def[3] === '__sim_init__')) {
+				const owner = classes.filter(c => i > c.from && i < c.to && indentOf(lines[i]!) > c.indent).sort((a, b) => b.indent - a.indent)[0];
+				if (def[3] === '__init__') {
+					lines[i] = lines[i]!.replace(/def\s+__init__/, 'async def __sim_init__');
+					changed = true;
+				}
+				if (owner && !slowClasses.has(owner.name)) {
+					slowClasses.add(owner.name);
+					changed = true;
+				}
+				continue;
+			}
 			if (awaits && !def[2]) {
 				lines[i] = lines[i]!.replace(/def\s/, 'async def ');
 				changed = true;
@@ -117,14 +181,55 @@ export function prepareFirmware(source: string): PreparedFirmware {
 				changed = true;
 			}
 		}
-		for (const name of asyncNames) {
-			const call = new RegExp(`(?<!def\\s+)(?<![\\w])((?:[A-Za-z_][\\w.]*\\.)?${escape(name)})\\s*\\(`, 'g');
+		for (const c of classes) {
+			if (!slowClasses.has(c.base))
+				continue;
+			let own = false;
+			for (let i = c.from + 1; i < c.to; i++) {
+				own ||= /^\s*(?:async\s+)?def\s+__(?:sim_)?init__\s*\(/.test(lines[i]!);
+				const next = lines[i]!.replace(new RegExp(`(?<!await\\s)(super\\([^)]*\\)|(?<![\\w.])${escape(c.base)})\\.__init__\\s*\\(`), 'await $1.__sim_init__(');
+				if (next !== lines[i]) {
+					lines[i] = next;
+					changed = true;
+				}
+			}
+			if (!own && !slowClasses.has(c.name)) {
+				slowClasses.add(c.name);
+				changed = true;
+			}
+		}
+		for (const name of slowClasses) {
+			const make = new RegExp(`(?<![\\w.])(?<!class\\s+)${escape(name)}\\s*\\(`, 'g');
 			for (let i = 0; i < lines.length; i++) {
 				if (!isCode(lines[i]!))
 					continue;
-				const next = lines[i]!.replace(call, (match, _callee, offset: number, whole: string) => (/\bawait\s+$/.test(whole.slice(0, offset)) || /\bdef\s+$/.test(whole.slice(0, offset)) ? match : `await ${match}`));
+				const next = lines[i]!.replace(make, `await __simt._new(${name}, `);
 				if (next !== lines[i]) {
 					lines[i] = next;
+					changed = true;
+				}
+			}
+		}
+		for (const name of asyncNames) {
+			const call = new RegExp(`(?<![\\w])${escape(name)}\\s*\\(`, 'g');
+			for (let i = 0; i < lines.length; i++) {
+				if (!isCode(lines[i]!))
+					continue;
+				let line = lines[i]!;
+				call.lastIndex = 0;
+				for (let m = call.exec(line); m; m = call.exec(line)) {
+					const from = headOf(line, m.index);
+					const before = line.slice(0, from);
+					if (/(?:\bawait\s+|\bdef\s+|_wait\()$/.test(before))
+						continue;
+					const end = closing(line, m.index + m[0].length - 1);
+					const dotted = from < m.index && end >= 0;
+					const lead = dotted ? '(await __simt._wait(' : 'await ';
+					line = before + lead + (dotted ? `${line.slice(from, end + 1)}))${line.slice(end + 1)}` : line.slice(from));
+					call.lastIndex = m.index + lead.length + m[0].length;
+				}
+				if (line !== lines[i]) {
+					lines[i] = line;
 					changed = true;
 				}
 			}

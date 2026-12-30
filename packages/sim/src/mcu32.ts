@@ -5,15 +5,23 @@ type FirmwareImage = import('./chip').FirmwareImage;
 type ChipConfig = import('./chip').ChipConfig;
 type Chip = import('./chip').Chip;
 type I2cDevice = import('./i2c-devices').I2cDevice;
+type Mcu32Spec = import('./mcu32-chips').Mcu32Spec;
 
-export type Mcu32 = 'stm32g030' | 'ch32v003';
+/** 模拟芯片要的几样零件 */
+export interface Mcu32Kit {
+	spec: Mcu32Spec;
+	createDevices: typeof import('./i2c-devices').createI2cDevices;
+	/** RISC-V 的芯片要这个 */
+	createRv32?: typeof import('./rv32').createRv32;
+	/** STM32F103 要这个 */
+	createCortexM3?: typeof import('./cortex-m3').createCortexM3;
+}
 
-export function readMcu32Firmware(bytes: Uint8Array, name: string, zh: boolean, chip: Mcu32): FirmwareImage | { error: string } {
+export function readMcu32Firmware(bytes: Uint8Array, name: string, zh: boolean, spec: Mcu32Spec): FirmwareImage | { error: string } {
 	const t = (a: string, b: string) => (zh ? a : b);
-	const stm = chip === 'stm32g030';
-	const label = stm ? 'STM32G030F6' : 'CH32V003';
-	const FLASH_SIZE = stm ? 0x8000 : 0x4000;
-	const RAM_END = 0x20000000 + (stm ? 0x2000 : 0x800);
+	const stm = spec.core.startsWith('m');
+	const { id: chip, label, flash: FLASH_SIZE } = spec;
+	const RAM_END = 0x20000000 + spec.ram;
 	const blocks: FirmwareImage['blocks'] = [];
 	let format: FirmwareImage['format'];
 	const u16 = (at: number) => bytes[at]! | (bytes[at + 1]! << 8);
@@ -89,35 +97,40 @@ export function readMcu32Firmware(bytes: Uint8Array, name: string, zh: boolean, 
 		if (sp < 0x20000000 || sp > 0x20100000 || !(word(4) & 1))
 			return { error: t(`这不像 STM32 的程序（开头不是中断向量表）`, 'this does not look like an STM32 program (no vector table at the start)') };
 		if (sp > RAM_END)
-			return { error: t(`这个程序是给内存更大的型号编的（栈顶在 0x${sp.toString(16)}，${label} 只有 8 KB 内存）：编译时芯片选 STM32G030F6`, `this was built for a chip with more RAM (stack at 0x${sp.toString(16)}; the ${label} has 8 KB): select STM32G030F6 when compiling`) };
+			return { error: t(`这个程序是给内存更大的型号编的（栈顶在 0x${sp.toString(16)}，${label} 只有 ${spec.ram / 1024} KB 内存）：编译时芯片选 ${label}`, `this was built for a chip with more RAM (stack at 0x${sp.toString(16)}; the ${label} has ${spec.ram / 1024} KB): select ${label} when compiling`) };
 	}
-	else if (word(0) >>> 16 === 0x2000) {
+	else if (word(0) >>> 16 === 0x2000 && word(4) >>> 24 === 8) {
 		return { error: t(`这是 ARM 芯片（像 STM32）的程序，这块板的主控是 ${label}（RISC-V）`, `this is a program for an ARM chip such as an STM32; the board's MCU is a ${label} (RISC-V)`) };
 	}
 	return { chip, format, blocks, size: blocks.reduce((a, b) => a + b.data.length, 0) };
 }
 
-export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, createDevices: typeof import('./i2c-devices').createI2cDevices, createCpu: typeof import('./rv32').createRv32): Chip {
+export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, kit: Mcu32Kit): Chip {
+	const { spec, createDevices } = kit;
 	const emit = (event: SimEvent) => {
 		try {
 			config.onEvent?.(event);
 		}
 		catch {}
 	};
-	const stm = image.chip === 'stm32g030';
-	const flash = new Uint8Array(0x8000).fill(0xFF);
+	/** ARM 内核；不是就是 RISC-V */
+	const arm = spec.core.startsWith('m');
+	/** 新一代寄存器布局（STM32G0） */
+	const g0 = spec.layout === 'g0';
+	const tiny = spec.core === 'rv32ec';
+	const flash = new Uint8Array(spec.flash).fill(0xFF);
 	for (const b of image.blocks)
 		flash.set(b.data, b.address & 0xFFFFFF);
-	const ram = new Uint8Array(stm ? 0x2000 : 0x800);
+	const ram = new Uint8Array(2 ** Math.ceil(Math.log2(spec.ram)));
 	const flash16 = new Uint16Array(flash.buffer);
 	const flash32 = new Int32Array(flash.buffer);
 	const ram16 = new Uint16Array(ram.buffer);
 	const ram32 = new Int32Array(ram.buffer);
 	const ramMask = ram.length - 1;
-	const flashMask = stm ? 0x7FFF : 0x3FFF;
+	const flashMask = flash.length - 1;
 
 	let cycles = 0;
-	let hz = stm ? 16e6 : 8e6;
+	let hz = spec.hz;
 	let baseCycles = 0;
 	let baseNs = 0;
 	const nsAt = (c: number) => baseNs + (c - baseCycles) * 1e9 / hz;
@@ -156,10 +169,35 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			}
 			queue.splice(queue.indexOf(first), 1);
 			nextAt = -1;
+			stir();
 			first.run();
 		}
 	};
 	const us = (n: number) => n * hz / 1e6;
+
+	let touched = 0;
+	let acts = 0;
+	const stir = () => {
+		touched++;
+		acts++;
+	};
+	/** 碰了几次外设（不算系统定时器） */
+	let used = 0;
+	let where: () => number = () => 0;
+	const look = { pc: -1, used: -1, times: 0, since: 0 };
+	/** 看表多走的周期，这条指令执行完再加上 */
+	let skipped = 0;
+	const glance = () => {
+		const pc = where();
+		const again = pc === look.pc && used === look.used;
+		look.times = again ? look.times + 1 : 0;
+		if (!again)
+			look.since = cycles;
+		look.pc = pc;
+		look.used = used;
+		if (look.times > 50)
+			skipped = Math.max(0, Math.min(us(100), Math.floor((cycles - look.since) / 100), nextAt - cycles));
+	};
 
 	const lines = new Set<number>();
 	/** 程序自己挂起的 */
@@ -181,14 +219,45 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	const reg = (address: number) => store.get(address) ?? 0;
 	interface Block { read?: (offset: number) => number | undefined; write?: (offset: number, value: number, size: number) => boolean | void }
 	const blocks = new Map<number, Block>();
+	const calm = new Set(spec.ports);
+	const status = new Set([0x40020000, 0x40012400, 0x40021000, 0x40021004, ...spec.uarts.map(u => u.base + (g0 ? 0x1C : 0)), ...spec.spis.map(u => u.base + 8), ...spec.i2cs.flatMap(u => (g0 ? [u.base + 0x18] : [u.base + 0x14, u.base + 0x18]))]);
 	const dataRegs = new Set<number>();
+	const wait = { pc: -1, acts: -1, count: 0, times: 0 };
+	const poll = () => {
+		const pc = where();
+		wait.times = pc === wait.pc && acts === wait.acts && count - wait.count < 60 ? wait.times + 1 : 0;
+		wait.pc = pc;
+		wait.acts = acts;
+		wait.count = count;
+		if (wait.times > 3 && nextAt < Infinity)
+			skipped = Math.max(0, nextAt - cycles);
+	};
 	const ioRead = (address: number): number => {
+		if (address >= 0x42000000 && address < 0x44000000) {
+			const byte = 0x40000000 + ((address - 0x42000000) >>> 5);
+			return (ioRead(byte) >>> (8 * (byte & 3) + ((address >>> 2) & 7))) & 1;
+		}
 		const at = (address & ~3) >>> 0;
 		const block = blocks.get((at & ~0x3FF) >>> 0);
+		if (at < 0xE0000000)
+			used++;
+		if (status.has(at))
+			poll();
+		else if (!calm.has((at & ~0x3FF) >>> 0))
+			stir();
 		return block?.read?.(at & 0x3FF) ?? reg(at);
 	};
 	const ioWrite = (address: number, value: number, size: number) => {
+		if (address >= 0x42000000 && address < 0x44000000) {
+			const at = (0x40000000 + ((address - 0x42000000) >>> 5) & ~3) >>> 0;
+			const bit = 1 << (((address - 0x42000000) >>> 2) & 31);
+			ioWrite(at, value & 1 ? ioRead(at) | bit : ioRead(at) & ~bit, 4);
+			return;
+		}
 		const at = (address & ~3) >>> 0;
+		stir();
+		if (address < 0xE0000000)
+			used++;
 		let v = value >>> 0;
 		if (size < 4 && !dataRegs.has(at)) {
 			const shift = (address & 3) * 8;
@@ -199,33 +268,73 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		if (!block?.write?.(at & 0x3FF, v, size))
 			store.set(at, v);
 	};
+	/** 内存的位带区 */
+	const band = (a: number) => (ram[((a - 0x22000000) >>> 5) & ramMask]! >>> ((a >>> 2) & 7)) & 1;
+	const bandWrite = (a: number, value: number) => {
+		const at = ((a - 0x22000000) >>> 5) & ramMask;
+		const bit = 1 << ((a >>> 2) & 7);
+		ram[at] = value & 1 ? ram[at]! | bit : ram[at]! & ~bit;
+		touched++;
+	};
 	const bus = {
-		read8: (a: number) => (a >= 0x40000000 ? (ioRead(a) >>> ((a & 3) * 8)) & 0xFF : a >= 0x20000000 ? ram[a & ramMask]! : a < 0x10000000 ? flash[a & flashMask]! : 0xFF),
-		read16: (a: number) => (a >= 0x40000000 ? (ioRead(a) >>> ((a & 2) * 8)) & 0xFFFF : a >= 0x20000000 ? ram16[(a & ramMask) >> 1]! : a < 0x10000000 ? flash16[(a & flashMask) >> 1]! : 0xFFFF),
-		read32: (a: number) => (a >= 0x40000000 ? ioRead(a) | 0 : a >= 0x20000000 ? ram32[(a & ramMask) >> 2]! : a < 0x10000000 ? flash32[(a & flashMask) >> 2]! : -1),
+		read8: (a: number) => (a >= 0x40000000 ? (ioRead(a) >>> ((a & 3) * 8)) & 0xFF : a >= 0x20000000 ? (a >= 0x22000000 ? band(a) : ram[a & ramMask]!) : a < 0x10000000 ? flash[a & flashMask]! : 0xFF),
+		read16: (a: number) => (a >= 0x40000000 ? (ioRead(a) >>> ((a & 2) * 8)) & 0xFFFF : a >= 0x20000000 ? (a >= 0x22000000 ? band(a) : ram16[(a & ramMask) >> 1]!) : a < 0x10000000 ? flash16[(a & flashMask) >> 1]! : 0xFFFF),
+		read32: (a: number) => (a >= 0x40000000 ? ioRead(a) | 0 : a >= 0x20000000 ? (a >= 0x22000000 ? band(a) : ram32[(a & ramMask) >> 2]!) : a < 0x10000000 ? flash32[(a & flashMask) >> 2]! : -1),
 		write8: (a: number, v: number) => {
-			if (a >= 0x40000000)
+			if (a >= 0x40000000) {
 				ioWrite(a, v, 1);
-			else if (a >= 0x20000000)
+			}
+			else if (a >= 0x22000000) {
+				bandWrite(a, v);
+			}
+			else if (a >= 0x20000000 && ram[a & ramMask] !== v) {
 				ram[a & ramMask] = v;
+				touched++;
+			}
 		},
 		write16: (a: number, v: number) => {
-			if (a >= 0x40000000)
+			if (a >= 0x40000000) {
 				ioWrite(a, v, 2);
-			else if (a >= 0x20000000)
+			}
+			else if (a >= 0x22000000) {
+				bandWrite(a, v);
+			}
+			else if (a >= 0x20000000 && ram16[(a & ramMask) >> 1] !== v) {
 				ram16[(a & ramMask) >> 1] = v;
+				touched++;
+			}
 		},
 		write32: (a: number, v: number) => {
-			if (a >= 0x40000000)
+			if (a >= 0x40000000) {
 				ioWrite(a, v, 4);
-			else if (a >= 0x20000000)
+			}
+			else if (a >= 0x22000000) {
+				bandWrite(a, v);
+			}
+			else if (a >= 0x20000000 && ram32[(a & ramMask) >> 2] !== (v | 0)) {
 				ram32[(a & ramMask) >> 2] = v;
+				touched++;
+			}
 		},
 	};
 
 	const strips = new Set(config.strips ?? []);
 	const buttons = new Set(config.buttons ?? []);
 	const pressed = new Set<number>();
+	const highs = new Set(config.wired?.highs ?? []);
+	const servos = new Set(config.wired?.servos ?? []);
+	let started = false;
+	const outside = new Map<number, boolean>();
+	const gear = config.kit?.createPinDevices(config.wired, {
+		us: () => nsAt(cycles) / 1000,
+		at: (n, run) => void after(us(n), run),
+		drive: (pin, high) => {
+			const before = outside.has(pin) && input(pin);
+			outside.set(pin, high);
+			if (started && input(pin) !== before)
+				pinEdge(pin, !before);
+		},
+	}, emit, config.kit.createTft);
 	interface Strip { rises: number[]; highs: number[]; rise: number; fall: number; high: boolean }
 	const decoders = new Map<number, Strip>();
 	interface Level { value: number; since: number; high: number; toggles: number; sent: number; sentDuty: number }
@@ -292,7 +401,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	const pinOf = (n: number): Pin => {
 		let p = pins.get(n);
 		if (!p) {
-			p = { mode: stm ? 'analog' : 'in', drain: false, pull: 0, af: 0, out: false };
+			p = { mode: g0 ? 'analog' : 'in', drain: false, pull: 0, af: 0, out: false };
 			pins.set(n, p);
 		}
 		return p;
@@ -300,20 +409,27 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	const input = (n: number): boolean => {
 		const p = pinOf(n);
 		if (pressed.has(n))
-			return false;
+			return highs.has(n);
 		if (p.mode === 'out' && (!p.drain || !p.out))
 			return p.out;
+		if (outside.has(n))
+			return outside.get(n)!;
+		if (highs.has(n))
+			return false;
 		return buttons.has(n) || p.drain || p.pull > 0;
 	};
 	const drive = (n: number) => {
 		const p = pinOf(n);
+		if (p.mode !== 'af')
+			gear?.edge(n, p.mode !== 'out' || (p.drain && p.out) ? 'free' : p.out ? 'high' : 'low');
+		if (gear?.owns(n))
+			return;
 		if (p.mode === 'out')
 			edge(n, p.out, nsAt(cycles));
 		else if (p.mode !== 'af')
 			edge(n, p.pull > 0, nsAt(cycles));
 	};
-	const PORTS = stm ? [0x50000000, 0x50000400, 0x50000800, 0x50000C00, 0, 0x50001400] : [0x40010800, 0, 0x40011000, 0x40011400];
-	PORTS.forEach((base, port) => {
+	spec.ports.forEach((base, port) => {
 		if (!base)
 			return;
 		const first = port * 16;
@@ -323,8 +439,8 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				return;
 			p.out = on;
 			if (p.mode === 'out')
-				edge(first + n, on, nsAt(cycles));
-			else if (p.mode === 'in' && !stm)
+				drive(first + n);
+			else if (p.mode === 'in' && !g0)
 				configure();
 		};
 		const odr = () => {
@@ -346,14 +462,14 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		const configure = () => {
 			for (let n = 0; n < 16; n++) {
 				const p = pinOf(first + n);
-				if (stm) {
+				if (g0) {
 					p.mode = (['in', 'out', 'af', 'analog'] as const)[(reg(base) >>> (2 * n)) & 3]!;
 					p.drain = !!((reg(base + 4) >>> n) & 1);
 					p.pull = [0, 1, -1, 0][(reg(base + 0xC) >>> (2 * n)) & 3]!;
 					p.af = (reg(base + (n < 8 ? 0x20 : 0x24)) >>> (4 * (n & 7))) & 15;
 				}
 				else {
-					const c = n < 8 ? (reg(base) >>> (4 * n)) & 15 : 4;
+					const c = n < 8 || !tiny ? (reg(base + (n < 8 ? 0 : 4)) >>> (4 * (n & 7))) & 15 : 4;
 					p.mode = c & 3 ? (c & 8 ? 'af' : 'out') : c >> 2 ? 'in' : 'analog';
 					p.drain = !!(c & 3) && !!(c & 4);
 					p.pull = c === 8 ? (p.out ? 1 : -1) : 0;
@@ -361,7 +477,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				drive(first + n);
 			}
 		};
-		if (stm) {
+		if (g0) {
 			store.set(base, port ? 0xFFFFFFFF : 0xEBFFFFFF);
 			blocks.set(base, {
 				read: o => (o === 0x10 ? idr() : o === 0x14 ? odr() : undefined),
@@ -386,6 +502,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		}
 		else {
 			store.set(base, 0x44444444);
+			store.set(base + 4, 0x44444444);
 			blocks.set(base, {
 				read: o => (o === 8 ? idr() : o === 0xC ? odr() : undefined),
 				write: (o, v) => {
@@ -409,37 +526,33 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		}
 	});
 
-	const EXTI = stm ? 0x40021800 : 0x40010400;
+	const EXTI = g0 ? 0x40021800 : 0x40010400;
 	const pendingEdges = { rise: 0, fall: 0 };
 	const extiIrq = () => {
-		const active = (pendingEdges.rise | pendingEdges.fall) & reg(EXTI + (stm ? 0x80 : 0));
-		if (stm) {
-			irq(5, active & 0x3);
-			irq(6, active & 0xC);
-			irq(7, active & 0xFFF0);
-		}
-		else {
-			irq(20, active & 0xFF);
-		}
+		const active = (pendingEdges.rise | pendingEdges.fall) & reg(EXTI + (g0 ? 0x80 : 0));
+		for (const n of new Set(spec.exti))
+			irq(n, spec.exti.some((k, line) => k === n && (active >>> line) & 1));
 	};
-	const extiPort = (line: number) => (stm ? (reg(EXTI + 0x60 + (line & ~3)) >>> (8 * (line & 3))) & 0xFF : (reg(0x40010008) >>> (2 * line)) & 3);
+	const extiPort = (line: number) => (g0
+		? (reg(EXTI + 0x60 + (line & ~3)) >>> (8 * (line & 3))) & 0xFF
+		: tiny ? (reg(0x40010008) >>> (2 * line)) & 3 : (reg(0x40010008 + (line & ~3)) >>> (4 * (line & 3))) & 15);
 	const pinEdge = (pin: number, rising: boolean) => {
 		const line = pin & 15;
 		if (extiPort(line) !== pin >> 4)
 			return;
-		const rtsr = reg(EXTI + (stm ? 0 : 8));
-		const ftsr = reg(EXTI + (stm ? 4 : 0xC));
+		const rtsr = reg(EXTI + (g0 ? 0 : 8));
+		const ftsr = reg(EXTI + (g0 ? 4 : 0xC));
 		if ((rising ? rtsr : ftsr) >>> line & 1) {
-			pendingEdges[rising || !stm ? 'rise' : 'fall'] |= 1 << line;
+			pendingEdges[rising || !g0 ? 'rise' : 'fall'] |= 1 << line;
 			extiIrq();
 		}
 	};
 	blocks.set(EXTI, {
-		read: o => (stm ? (o === 0xC ? pendingEdges.rise : o === 0x10 ? pendingEdges.fall : undefined) : o === 0x14 ? pendingEdges.rise : undefined),
+		read: o => (g0 ? (o === 0xC ? pendingEdges.rise : o === 0x10 ? pendingEdges.fall : undefined) : o === 0x14 ? pendingEdges.rise : undefined),
 		write: (o, v) => {
-			if (o === (stm ? 0xC : 0x14))
+			if (o === (g0 ? 0xC : 0x14))
 				pendingEdges.rise &= ~v;
-			else if (stm && o === 0x10)
+			else if (g0 && o === 0x10)
 				pendingEdges.fall &= ~v;
 			else
 				store.set(EXTI + o, v);
@@ -450,40 +563,45 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 
 	const RCC = 0x40021000;
 	const clocks = () => {
-		if (stm) {
+		const hse = config.clock ?? spec.hse;
+		if (g0) {
 			const cfgr = reg(RCC + 8);
 			const pll = reg(RCC + 0xC);
-			const hse = config.clock ?? 8e6;
 			const source = (pll & 3) === 3 ? hse : 16e6;
 			const rate = [16e6 / (1 << ((reg(RCC) >>> 11) & 7)), hse, source / (((pll >>> 4) & 7) + 1) * ((pll >>> 8) & 0x7F) / ((pll >>> 29) + 1), 32000, 32768][cfgr & 7] ?? 16e6;
 			const h = (cfgr >>> 8) & 15;
 			setClock((rate || 16e6) / (h < 8 ? 1 : [2, 4, 8, 16, 64, 128, 256, 512][h - 8]!));
+			return;
 		}
-		else {
-			const cfgr = reg(RCC + 4);
-			const hse = config.clock ?? 24e6;
-			const rate = [24e6, hse, (cfgr & 0x10000 ? hse : 24e6) * 2][cfgr & 3] ?? 24e6;
-			const h = (cfgr >>> 4) & 15;
+		const cfgr = reg(RCC + 4);
+		const h = (cfgr >>> 4) & 15;
+		if (tiny) {
+			const rate = [spec.hsi, hse, (cfgr & 0x10000 ? hse : spec.hsi) * 2][cfgr & 3] ?? spec.hsi;
 			setClock(rate / (h < 8 ? h + 1 : 1 << (h - 7)));
+			return;
 		}
+		const inner = arm || !(reg(0x40023800) & 0x10) ? spec.hsi / 2 : spec.hsi;
+		const times = (cfgr >>> 18) & 15;
+		const pll = (cfgr & 0x10000 ? hse / (cfgr & 0x20000 ? 2 : 1) : inner) * (times === 15 ? (arm ? 16 : 18) : times + 2);
+		const rate = [spec.hsi, hse, pll][cfgr & 3] ?? spec.hsi;
+		setClock(rate / (h < 8 ? 1 : [2, 4, 8, 16, 64, 128, 256, 512][h - 8]!));
 	};
-	store.set(RCC, stm ? 0x500 : 0x83);
-	store.set(RCC + 4, stm ? 0 : 0x20);
-	if (stm)
+	store.set(RCC, g0 ? 0x500 : 0x83);
+	store.set(RCC + 4, tiny ? 0x20 : 0);
+	if (g0)
 		store.set(RCC + 0xC, 0x1000);
 	blocks.set(RCC, {
 		// 就绪标志跟着开关走：打开就算好了
 		read: (o) => {
 			const v = reg(RCC + o);
 			if (o === 0)
-				return stm ? (v & ~0x2020400) | ((v & 0x1010100) << (0)) | (v & 0x100 ? 0x400 : 0) | (v & 0x10000 ? 0x20000 : 0) | (v & 0x1000000 ? 0x2000000 : 0) : (v & ~0x2020002) | (v & 1 ? 2 : 0) | (v & 0x10000 ? 0x20000 : 0) | (v & 0x1000000 ? 0x2000000 : 0);
-			if (stm && o === 8)
+				return g0 ? (v & ~0x2020400) | (v & 0x1010100) | (v & 0x100 ? 0x400 : 0) | (v & 0x10000 ? 0x20000 : 0) | (v & 0x1000000 ? 0x2000000 : 0) : (v & ~0x2020002) | (v & 1 ? 2 : 0) | (v & 0x10000 ? 0x20000 : 0) | (v & 0x1000000 ? 0x2000000 : 0);
+			if (g0 && o === 8)
 				return (v & ~0x38) | ((v & 7) << 3);
-			if (!stm && o === 4)
+			if (!g0 && o === 4)
 				return (v & ~0xC) | ((v & 3) << 2);
-			if (stm && (o === 0x5C || o === 0x60))
-				return (v & ~2) | (v & 1 ? 2 : 0);
-			if (!stm && o === 0x24)
+			// 低速时钟
+			if (g0 ? o === 0x5C || o === 0x60 : o === 0x20 || o === 0x24)
 				return (v & ~2) | (v & 1 ? 2 : 0);
 			return undefined;
 		},
@@ -493,6 +611,13 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			return true;
 		},
 	});
+	if (!g0 && !tiny && !arm) {
+		blocks.set(0x40023800, { write: (o, v) => {
+			store.set(0x40023800 + o, v);
+			clocks();
+			return true;
+		} });
+	}
 
 	const DMA = 0x40020000;
 	const MUX = 0x40020800;
@@ -500,16 +625,8 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	const channels = new Map<number, Channel>();
 	let dmaFlags = 0;
 	const dmaIrq = () => {
-		const active = (n: number) => reg(DMA + 8 + 20 * (n - 1)) & 0xE & ((dmaFlags >>> (4 * (n - 1))) & 0xE);
-		if (stm) {
-			irq(9, active(1));
-			irq(10, active(2) || active(3));
-			irq(11, active(4) || active(5));
-		}
-		else {
-			for (let n = 1; n <= 7; n++)
-				irq(21 + n, active(n));
-		}
+		for (const n of new Set(spec.dma))
+			irq(n, spec.dma.some((k, i) => k === n && reg(DMA + 8 + 20 * i) & 0xE & (dmaFlags >>> (4 * i))));
 	};
 	const move = (n: number): boolean => {
 		const c = channels.get(n);
@@ -550,11 +667,11 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		c.total = c.left = reg(at + 4) & 0xFFFF;
 		[c.from, c.to] = reg(at) & 0x10 ? [memory, peripheral] : [peripheral, memory];
 	};
-	const request = (line: { stm: number; ch: number }): boolean => {
-		if (!stm)
-			return move(line.ch);
+	const request = (line: number): boolean => {
+		if (!g0)
+			return move(line);
 		for (const n of channels.keys()) {
-			if ((reg(MUX + 4 * (n - 1)) & 0x3F) === line.stm && move(n))
+			if ((reg(MUX + 4 * (n - 1)) & 0x3F) === line && move(n))
 				return true;
 		}
 		return false;
@@ -607,28 +724,14 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	});
 
 	interface Tim { n: number; base: number; start: number; frozen: number; on: boolean; flags: number; event?: Timer }
-	const tims: Tim[] = (stm
-		? [[1, 0x40012C00], [3, 0x40000400], [14, 0x40002000], [16, 0x40014400], [17, 0x40014800]] as const
-		: [[1, 0x40012C00], [2, 0x40000000]] as const).map(([n, base]) => ({ n, base, start: 0, frozen: 0, on: false, flags: 0 }));
+	const tims: Tim[] = spec.timers.map(({ n, base }) => ({ n, base, start: 0, frozen: 0, on: false, flags: 0 }));
 	const period = (tim: Tim) => ((reg(tim.base + 0x28) & 0xFFFF) + 1) * ((reg(tim.base + 0x2C) & 0xFFFF) + 1);
 	const timIrq = (tim: Tim) => {
 		const active = tim.flags & reg(tim.base + 0xC);
-		if (stm) {
-			if (tim.n === 1) {
-				irq(13, active & 1);
-				irq(14, active & 0x1E);
-			}
-			else {
-				irq({ 3: 16, 14: 19, 16: 21, 17: 22 }[tim.n]!, active & 0x1F);
-			}
-		}
-		else if (tim.n === 1) {
-			irq(35, active & 1);
-			irq(37, active & 0x1E);
-		}
-		else {
-			irq(38, active & 0x1F);
-		}
+		const { irq: line, compare } = spec.timers.find(q => q.n === tim.n)!;
+		irq(line, active & (compare ? 1 : 0x1F));
+		if (compare)
+			irq(compare, active & 0x1E);
 	};
 	const duty = (tim: Tim, ch: number, negative: boolean): number | undefined => {
 		const ccer = reg(tim.base + 0x20) >>> (4 * (ch - 1));
@@ -650,7 +753,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		if (p?.mode !== 'af')
 			return undefined;
 		const name = `P${'ABCDEF'[pin >> 4]}${pin & 15}`;
-		if (stm) {
+		if (g0) {
 			const found = ({
 				'PA6/1': [3, 1],
 				'PA7/1': [3, 2],
@@ -681,15 +784,8 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			return tim && { tim, ch: found![1]!, negative: !!found![2] };
 		}
 		const map = reg(0x40010004);
-		const one = [
-			['PD2', 'PA1', 'PC3', 'PC4', 'PD0', 'PA2', 'PD1'],
-			['PC6', 'PC7', 'PC0', 'PD3', 'PC3', 'PC4', 'PD1'],
-			['PD2', 'PA1', 'PC3', 'PC4', 'PD0', 'PA2', 'PD1'],
-			['PC4', 'PC7', 'PC5', 'PD4', 'PC3', 'PD2', 'PC6'],
-		][(map >>> 6) & 3]!;
-		const two = [['PD4', 'PD3', 'PC0', 'PD7'], ['PC5', 'PC2', 'PD2', 'PC1'], ['PC1', 'PD3', 'PC0', 'PD7'], ['PC1', 'PC7', 'PD6', 'PD5']][(map >>> 8) & 3]!;
-		for (const [n, table] of [[1, one], [2, two]] as const) {
-			const at = table.indexOf(name);
+		for (const { n, shift, mask, pins: tables } of spec.remap ?? []) {
+			const at = tables[(map >>> shift) & mask]!.indexOf(name);
 			const tim = tims.find(q => q.n === n)!;
 			if (at >= 0 && duty(tim, at > 3 ? at - 3 : at + 1, at > 3) !== undefined)
 				return { tim, ch: at > 3 ? at - 3 : at + 1, negative: at > 3 };
@@ -725,14 +821,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			tim.on = false;
 			store.set(tim.base, reg(tim.base) & ~1);
 		}
-		const lines = ({
-			1: [{ stm: 25, ch: 5 }, { stm: 20, ch: 2 }, { stm: 21, ch: 3 }, { stm: 22, ch: 6 }, { stm: 23, ch: 4 }],
-			2: [{ stm: 0, ch: 2 }, { stm: 0, ch: 5 }, { stm: 0, ch: 7 }, { stm: 0, ch: 1 }, { stm: 0, ch: 7 }],
-			3: [{ stm: 37, ch: 0 }, { stm: 32, ch: 0 }, { stm: 33, ch: 0 }, { stm: 34, ch: 0 }, { stm: 35, ch: 0 }],
-			16: [{ stm: 46, ch: 0 }, { stm: 44, ch: 0 }],
-			17: [{ stm: 49, ch: 0 }, { stm: 47, ch: 0 }],
-		} as Record<number, Array<{ stm: number; ch: number }>>)[tim.n] ?? [];
-		lines.forEach((line, i) => {
+		spec.timers.find(q => q.n === tim.n)!.dma.forEach((line, i) => {
 			if (dier & (0x100 << i))
 				request(line);
 		});
@@ -743,7 +832,11 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	for (const tim of tims) {
 		store.set(tim.base + 0x2C, 0xFFFF);
 		blocks.set(tim.base, {
-			read: o => (o === 0x10 ? tim.flags : o === 0x24 ? counter(tim) : undefined),
+			read: (o) => {
+				if (o === 0x24)
+					glance();
+				return o === 0x10 ? tim.flags : o === 0x24 ? counter(tim) : undefined;
+			},
 			write: (o, v) => {
 				if (o === 0x10) {
 					tim.flags &= v;
@@ -793,100 +886,107 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		});
 	}
 
-	const SPI = 0x40013000;
-	const spi = { out: [] as number[], in: [] as number[], busy: false };
-	dataRegs.add(SPI + 0xC);
-	const mosi = () => [...strips].find((pin) => {
-		const p = pins.get(pin);
-		return p?.mode === 'af' && (stm ? p.af === 0 && [2, 7, 12, 21].includes(pin) : pin === 38);
-	});
-	const spiStatus = () => (spi.in.length ? 1 : 0) | (spi.out.length < (stm ? 2 : 1) ? 2 : 0) | (spi.busy ? 0x80 : 0) | (stm ? (Math.min(3, spi.in.length) << 9) | (Math.min(3, spi.out.length) << 11) : 0);
-	const spiIrq = () => {
-		const cr2 = reg(SPI + 4);
-		const sr = spiStatus();
-		irq(stm ? 25 : 33, ((cr2 & 0x80) && (sr & 2)) || ((cr2 & 0x40) && (sr & 1)));
-	};
-	const shift = () => {
-		if (spi.busy || !spi.out.length || !(reg(SPI) & 0x40))
-			return;
-		const value = spi.out.shift()!;
-		const cr1 = reg(SPI);
-		const width = stm ? ((reg(SPI + 4) >>> 8) & 15) + 1 : cr1 & 0x800 ? 16 : 8;
-		const bit = 2 << ((cr1 >>> 3) & 7);
-		const pin = mosi();
-		if (pin !== undefined) {
-			for (let i = 0; i < width; i++)
-				edge(pin, !!((value >>> (cr1 & 0x80 ? i : width - 1 - i)) & 1), nsAt(cycles + i * bit));
-		}
-		spi.busy = true;
-		after(width * bit, () => {
-			spi.busy = false;
-			if (spi.in.length < 4)
-				spi.in.push(width > 8 ? 0xFFFF : 0xFF);
-			spiKick();
-			spiIrq();
+	for (const port of spec.spis) {
+		const { base } = port;
+		const spi = { out: [] as number[], in: [] as number[], busy: false };
+		dataRegs.add(base + 0xC);
+		const room = g0 ? 2 : 1;
+		const mosi = () => [...strips].find((pin) => {
+			const p = pins.get(pin);
+			return p?.mode === 'af' && port.mosi.includes(pin) && (!g0 || p.af === 0);
 		});
-	};
-	const spiKick = () => {
-		const cr2 = reg(SPI + 4);
-		if (reg(SPI) & 0x40) {
+		const status = () => (spi.in.length ? 1 : 0) | (spi.out.length < room ? 2 : 0) | (spi.busy ? 0x80 : 0) | (g0 ? (Math.min(3, spi.in.length) << 9) | (Math.min(3, spi.out.length) << 11) : 0);
+		const update = () => {
+			const cr2 = reg(base + 4);
+			const sr = status();
+			irq(port.irq, ((cr2 & 0x80) && (sr & 2)) || ((cr2 & 0x40) && (sr & 1)));
+		};
+		const shift = () => {
+			if (spi.busy || !spi.out.length || !(reg(base) & 0x40))
+				return;
+			const value = spi.out.shift()!;
+			const cr1 = reg(base);
+			const width = g0 ? ((reg(base + 4) >>> 8) & 15) + 1 : cr1 & 0x800 ? 16 : 8;
+			const bit = 2 << ((cr1 >>> 3) & 7);
+			const pin = mosi();
+			if (pin !== undefined) {
+				for (let i = 0; i < width; i++)
+					edge(pin, !!((value >>> (cr1 & 0x80 ? i : width - 1 - i)) & 1), nsAt(cycles + i * bit));
+			}
+			if (width > 8)
+				gear?.spi((value >>> 8) & 255, port.mosi);
+			gear?.spi(value & 255, port.mosi);
+			spi.busy = true;
+			after(width * bit, () => {
+				spi.busy = false;
+				if (spi.in.length < 4)
+					spi.in.push(width > 8 ? 0xFFFF : 0xFF);
+				kick();
+				update();
+			});
+		};
+		const kick = () => {
+			const cr2 = reg(base + 4);
+			if (!(reg(base) & 0x40))
+				return;
 			if (cr2 & 1) {
-				while (spi.in.length && request({ stm: 16, ch: 2 })) { /* DMA 一次取一个，取到空为止 */ }
+				while (spi.in.length && request(port.rx)) { /* DMA 一次取一个，取到空为止 */ }
 			}
 			shift();
 			if (cr2 & 2) {
-				for (let guard = 0; guard < 4 && spi.out.length < (stm ? 2 : 1) && request({ stm: 17, ch: 3 }); guard++)
+				for (let guard = 0; guard < 4 && spi.out.length < room && request(port.tx); guard++)
 					shift();
 			}
-		}
-	};
-	kicks.push(spiKick);
-	store.set(SPI + 4, stm ? 0x700 : 0);
-	blocks.set(SPI, {
-		read: (o) => {
-			if (o === 8)
-				return spiStatus();
-			if (o === 0xC) {
-				const v = spi.in.shift() ?? 0;
-				spiIrq();
-				return v;
-			}
-			return undefined;
-		},
-		write: (o, v, size) => {
-			if (o === 0xC) {
-				const width = stm ? ((reg(SPI + 4) >>> 8) & 15) + 1 : 16;
-				if (width <= 8 && size > 1)
-					spi.out.push(v & 0xFF, (v >>> 8) & 0xFF);
-				else
-					spi.out.push(v & 0xFFFF);
-				shift();
-			}
-			else {
-				store.set(SPI + o, v);
-				spiKick();
-			}
-			spiIrq();
-			return true;
-		},
-	});
+		};
+		kicks.push(kick);
+		store.set(base + 4, g0 ? 0x700 : 0);
+		blocks.set(base, {
+			read: (o) => {
+				if (o === 8)
+					return status();
+				if (o === 0xC) {
+					const v = spi.in.shift() ?? 0;
+					update();
+					return v;
+				}
+				return undefined;
+			},
+			write: (o, v, size) => {
+				if (o === 0xC) {
+					const width = g0 ? ((reg(base + 4) >>> 8) & 15) + 1 : 16;
+					if (width <= 8 && size > 1)
+						spi.out.push(v & 0xFF, (v >>> 8) & 0xFF);
+					else
+						spi.out.push(v & 0xFFFF);
+					shift();
+				}
+				else {
+					store.set(base + o, v);
+					kick();
+				}
+				update();
+				return true;
+			},
+		});
+	}
 
 	const decoder = new TextDecoder();
 	let sent: number[] = [];
 	interface Uart { base: number; hold: boolean; busy: boolean; done: boolean; rx: number[]; got: boolean; last: number }
-	const uarts: Uart[] = (stm ? [0x40013800, 0x40004400] : [0x40013800]).map(base => ({ base, hold: false, busy: false, done: true, rx: [], got: false, last: 0 }));
+	const uarts: Uart[] = spec.uarts.map(({ base }) => ({ base, hold: false, busy: false, done: true, rx: [], got: false, last: 0 }));
 	for (const [index, uart] of uarts.entries()) {
 		const { base } = uart;
-		const [CR1, CR3, BRR, TX, RX] = stm ? [0, 8, 0xC, 0x28, 0x24] : [0xC, 0x14, 8, 4, 4];
+		const port = spec.uarts[index]!;
+		const [CR1, CR3, BRR, TX, RX] = g0 ? [0, 8, 0xC, 0x28, 0x24] : [0xC, 0x14, 8, 4, 4];
 		dataRegs.add(base + TX!);
 		const cr1 = () => reg(base + CR1!);
-		const on = () => !!(cr1() & (stm ? 1 : 0x2000));
+		const on = () => !!(cr1() & (g0 ? 1 : 0x2000));
 		const byteTime = () => 10 * Math.max(8, reg(base + BRR!) & 0xFFFF);
-		const status = () => (uart.got ? 0x20 : 0) | (uart.done && !uart.hold ? 0x40 : 0) | (uart.hold ? 0 : 0x80) | (stm ? ((cr1() & 8) << 18) | ((cr1() & 4) << 20) : 0);
-		const update = () => irq(stm ? 27 + index : 32, status() & cr1() & 0xE0);
+		const status = () => (uart.got ? 0x20 : 0) | (uart.done && !uart.hold ? 0x40 : 0) | (uart.hold ? 0 : 0x80) | (g0 ? ((cr1() & 8) << 18) | ((cr1() & 4) << 20) : 0);
+		const update = () => irq(port.irq, status() & cr1() & 0xE0);
 		const kick = () => {
 			if (on() && reg(base + CR3!) & 0x80 && !uart.hold)
-				request(stm ? { stm: 51 + 2 * index, ch: 0 } : { stm: 0, ch: 4 });
+				request(port.tx);
 		};
 		const send = (v: number) => {
 			if (uart.busy) {
@@ -914,13 +1014,13 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				return;
 			uart.got = true;
 			if (reg(base + CR3!) & 0x40)
-				request(stm ? { stm: 50 + 2 * index, ch: 0 } : { stm: 0, ch: 5 });
+				request(port.rx);
 			update();
 		};
 		kicks.push(kick, receive);
 		blocks.set(base, {
 			read: (o) => {
-				if (o === (stm ? 0x1C : 0))
+				if (o === (g0 ? 0x1C : 0))
 					return status();
 				if (o === RX) {
 					const v = uart.got ? uart.rx.shift()! : uart.rx[0] ?? 0;
@@ -938,7 +1038,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 					if (on())
 						send(v);
 				}
-				else if (stm || o !== 0) {
+				else if (g0 || o !== 0) {
 					store.set(base + o, v);
 					kick();
 					receive();
@@ -951,18 +1051,18 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 
 	const devices = createDevices(config.i2c ?? [], nowMs, emit, config.clockStart);
 	const wired = new Map((config.i2c ?? []).map(d => [d.address, d]));
-	const reach = (address: number): I2cDevice | undefined => {
+	const BYTE = 22;
+	const reachFrom = (port: (typeof spec.i2cs)[number]) => (address: number): I2cDevice | undefined => {
 		const d = wired.get(address);
 		if (!d)
 			return undefined;
-		const [sdas, scls] = stm ? [[10, 23, 25], [9, 22, 24]] : [[33, 48, 38], [34, 49, 37]];
-		const ready = (pin: number | undefined, allowed: number[]) => pin === undefined || (allowed.includes(pin) && pins.get(pin)?.mode === 'af' && (!stm || pins.get(pin)!.af === 6));
-		return ready(d.sda, sdas!) && ready(d.scl, scls!) ? devices.get(address) : undefined;
+		const ready = (pin: number | undefined, allowed: number[]) => pin === undefined || (allowed.includes(pin) && pins.get(pin)?.mode === 'af' && (!g0 || pins.get(pin)!.af === 6));
+		return ready(d.sda, port.sda) && ready(d.scl, port.scl) ? devices.get(address) : undefined;
 	};
-	const I2C = 0x40005400;
-	const BYTE = 22;
-	let current: I2cDevice | undefined;
-	if (stm) {
+	const newI2c = (port: (typeof spec.i2cs)[number]) => {
+		const I2C = port.base;
+		const reach = reachFrom(port);
+		let current: I2cDevice | undefined;
 		let flags = 1;
 		let left = 0;
 		let reading = false;
@@ -972,10 +1072,10 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		const update = () => {
 			const cr1 = reg(I2C);
 			if (flags & TXIS && cr1 & 0x4000)
-				request({ stm: 11, ch: 0 });
+				request(port.tx);
 			if (flags & RXNE && cr1 & 0x8000)
-				request({ stm: 10, ch: 0 });
-			irq(23, (flags & cr1 & 6) || (flags & NACKF && cr1 & 0x10) || (flags & STOPF && cr1 & 0x20) || (flags & (TC | TCR) && cr1 & 0x40));
+				request(port.rx);
+			irq(port.irq, (flags & cr1 & 6) || (flags & NACKF && cr1 & 0x10) || (flags & STOPF && cr1 & 0x20) || (flags & (TC | TCR) && cr1 & 0x40));
 		};
 		const stop = () => {
 			current?.stop();
@@ -1082,27 +1182,59 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				return true;
 			},
 		});
-	}
-	else {
+	};
+	const oldI2c = (port: (typeof spec.i2cs)[number]) => {
+		const I2C = port.base;
+		const reach = reachFrom(port);
+		let current: I2cDevice | undefined;
 		let sr1 = 0;
 		let sr2 = 0;
 		let reading = false;
 		let incoming = 0;
+		/** 收好了、还没挪进数据寄存器的字节 */
+		let waiting: number | undefined;
+		/** 正在线上收 */
+		let receiving = false;
+		let more = false;
+		let first = false;
 		const [SB, ADDR, BTF, RXNE, TXE, AF] = [1, 2, 4, 0x40, 0x80, 0x400];
 		const update = () => {
 			const cr2 = reg(I2C + 4);
-			if (cr2 & 0x800 && sr1 & TXE)
-				request({ stm: 0, ch: 6 });
+			if (cr2 & 0x800 && sr1 & TXE && !reading)
+				request(port.tx);
 			if (cr2 & 0x800 && sr1 & RXNE)
-				request({ stm: 0, ch: 7 });
-			irq(30, cr2 & 0x200 && (sr1 & (SB | ADDR | BTF) || (cr2 & 0x400 && sr1 & (RXNE | TXE))));
-			irq(31, cr2 & 0x100 && sr1 & AF);
+				request(port.rx);
+			irq(port.irq, cr2 & 0x200 && (sr1 & (SB | ADDR | BTF) || (cr2 & 0x400 && sr1 & (RXNE | TXE))));
+			irq(port.error, cr2 & 0x100 && sr1 & AF);
 		};
-		const fetch = () => after(us(BYTE), () => {
-			incoming = current?.read() ?? 0xFF;
-			sr1 |= RXNE;
-			update();
-		});
+		const fetch = () => {
+			if (receiving || waiting !== undefined || !current || !reading)
+				return;
+			receiving = true;
+			after(us(BYTE), () => {
+				receiving = false;
+				if (!current)
+					return;
+				const byte = current.read();
+				more = !!(reg(I2C) & 0x400) || (first && !!(reg(I2C) & 0x800));
+				first = false;
+				if (sr1 & RXNE) {
+					waiting = byte;
+					sr1 |= BTF;
+				}
+				else {
+					incoming = byte;
+					sr1 |= RXNE;
+					if (more)
+						fetch();
+				}
+				update();
+			});
+		};
+		const halt = () => {
+			current?.stop();
+			current = undefined;
+		};
 		dataRegs.add(I2C + 0x10);
 		kicks.push(update);
 		blocks.set(I2C, {
@@ -1112,6 +1244,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				if (o === 0x18) {
 					const v = sr2;
 					if (sr1 & ADDR) {
+						stir();
 						sr1 &= ~ADDR;
 						if (reading)
 							fetch();
@@ -1120,14 +1253,19 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 					return v;
 				}
 				if (o === 0x10) {
+					const v = incoming;
 					if (sr1 & RXNE) {
 						sr1 &= ~(RXNE | BTF);
-						// 还要应答就接着收下一个
-						if (current && reg(I2C) & 0x400)
+						if (waiting !== undefined) {
+							incoming = waiting;
+							waiting = undefined;
+							sr1 |= RXNE;
+						}
+						if (more)
 							fetch();
 						update();
 					}
-					return incoming;
+					return v;
 				}
 				return undefined;
 			},
@@ -1143,6 +1281,9 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 						after(us(BYTE), () => {
 							current = device;
 							device?.start(reading);
+							first = true;
+							more = false;
+							waiting = undefined;
 							sr1 |= device ? ADDR | (reading ? 0 : TXE) : AF;
 							sr2 = device && !reading ? sr2 | 4 : sr2 & ~4;
 							update();
@@ -1161,16 +1302,22 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				else {
 					store.set(I2C + o, o === 0 ? v & ~0x300 : v);
 					if (o === 0 && v & 0x200) {
-						const device = current;
-						device?.stop();
-						if (!reading)
-							current = undefined;
-						sr1 &= ~(TXE | BTF | ADDR);
+						if (reading && current) {
+							more = false;
+							const device = current;
+							after(us(2 * BYTE), () => {
+								if (current === device && !(sr2 & 1))
+									halt();
+							});
+						}
+						else {
+							halt();
+						}
+						sr1 &= ~(TXE | ADDR | (reading ? 0 : BTF));
 						sr2 = 0;
 					}
 					else if (o === 0 && v & 0x100) {
-						current?.stop();
-						current = undefined;
+						halt();
 						after(us(3), () => {
 							sr1 = (sr1 & ~(TXE | BTF)) | SB;
 							sr2 |= 3;
@@ -1182,17 +1329,18 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				return true;
 			},
 		});
-	}
+	};
+	spec.i2cs.forEach(g0 ? newI2c : oldI2c);
 
 	const ADC = 0x40012400;
 	const analog = new Map<number, number>();
-	const analogPins = stm ? [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 26, -1, -1, -1, 11, 12, 13, 14] : [2, 1, 36, 50, 51, 53, 54, 52];
+	const analogPins = spec.adc.pins;
 	const adc = { flags: 0, value: 0, run: 0 };
-	const adcIrq = () => irq(stm ? 12 : 29, stm ? adc.flags & reg(ADC + 4) & 0x1F : adc.flags & 2 && reg(ADC + 4) & 0x20);
+	const adcIrq = () => irq(spec.adc.irq, g0 ? adc.flags & reg(ADC + 4) & 0x1F : adc.flags & 2 && reg(ADC + 4) & 0x20);
 	const convert = () => {
 		const cfg = reg(ADC + 0xC);
 		const list: number[] = [];
-		if (stm) {
+		if (g0) {
 			const chsel = reg(ADC + 0x28);
 			for (let i = 0; i < (cfg & 0x200000 ? 8 : 19); i++) {
 				const c = cfg & 0x200000 ? (chsel >>> (4 * i)) & 15 : i;
@@ -1204,26 +1352,26 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		}
 		else {
 			for (let i = 0; i <= ((reg(ADC + 0x2C) >>> 20) & 15); i++)
-				list.push((reg(ADC + (i < 6 ? 0x34 : 0x30)) >>> (5 * (i % 6))) & 31);
+				list.push((reg(ADC + (i < 6 ? 0x34 : i < 12 ? 0x30 : 0x2C)) >>> (5 * (i % 6))) & 31);
 		}
 		const run = ++adc.run;
 		const step = (i: number) => {
 			if (run !== adc.run || !list.length)
 				return;
 			const raw = analog.get(analogPins[list[i]!] ?? -1) ?? 0;
-			adc.value = stm ? (raw >>> 4) >>> (2 * ((cfg >>> 3) & 3)) : raw >>> 6;
-			adc.flags |= stm ? 6 : 2;
+			adc.value = g0 ? (raw >>> 4) >>> (2 * ((cfg >>> 3) & 3)) : raw >>> (16 - spec.adc.bits);
+			adc.flags |= g0 ? 6 : 2;
 			const last = i + 1 === list.length;
-			if (stm && last)
+			if (g0 && last)
 				adc.flags |= 8;
-			if (stm ? cfg & 1 : reg(ADC + 8) & 0x100)
-				request({ stm: 5, ch: 1 });
+			if (g0 ? cfg & 1 : reg(ADC + 8) & 0x100)
+				request(g0 ? 5 : 1);
 			adcIrq();
 			if (!last)
 				after(us(2), () => step(i + 1));
-			else if (stm ? cfg & 0x2000 : reg(ADC + 8) & 2)
+			else if (g0 ? cfg & 0x2000 : reg(ADC + 8) & 2)
 				after(us(2), () => step(0));
-			else if (stm)
+			else if (g0)
 				store.set(ADC + 8, reg(ADC + 8) & ~4);
 		};
 		after(us(2), () => step(0));
@@ -1232,8 +1380,8 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		read: (o) => {
 			if (o === 0)
 				return adc.flags;
-			if (o === (stm ? 0x40 : 0x4C)) {
-				adc.flags &= stm ? ~4 : ~2;
+			if (o === (g0 ? 0x40 : 0x4C)) {
+				adc.flags &= g0 ? ~4 : ~2;
 				adcIrq();
 				return adc.value;
 			}
@@ -1241,9 +1389,9 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		},
 		write: (o, v) => {
 			if (o === 0) {
-				adc.flags &= stm ? ~v : v;
+				adc.flags &= g0 ? ~v : v;
 			}
-			else if (o === 8 && stm) {
+			else if (o === 8 && g0) {
 				let next = v & ~0x80000012;
 				if (v & 1)
 					adc.flags |= 1;
@@ -1264,7 +1412,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			}
 			else {
 				store.set(ADC + o, v);
-				if (stm && (o === 0x28 || o === 0xC))
+				if (g0 && (o === 0x28 || o === 0xC))
 					adc.flags |= 0x2000;
 			}
 			adcIrq();
@@ -1276,10 +1424,13 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	const text = (s: string) => emit({ type: 'uart', id: 0, text: s });
 	let step: () => number;
 	let asleep: () => boolean;
-	if (stm) {
+	/** 判断空转要看的：寄存器和标志位 */
+	let regs: Int32Array | Uint32Array;
+	let marks: () => number = () => 0;
+	if (arm) {
 		const tick = { start: 0, reload: 0xFFFFFF, control: 0, wrapped: false, event: undefined as Timer | undefined };
 		const scale = () => (tick.control & 4 ? 1 : 8);
-		const arm = () => {
+		const begin = () => {
 			cancel(tick.event);
 			tick.event = undefined;
 			if (tick.control & 1 && tick.reload)
@@ -1288,175 +1439,245 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		const wrap = () => {
 			tick.start = Math.max(tick.start + (tick.reload + 1) * scale(), cycles - (tick.reload + 1) * scale());
 			tick.wrapped = true;
-			if (tick.control & 2) {
+			if (tick.control & 2)
+				ring();
+			begin();
+		};
+		const readTick = (o: number): number | undefined => {
+			if (o === 0x10) {
+				const v = tick.control | (tick.wrapped ? 0x10000 : 0);
+				tick.wrapped = false;
+				return v;
+			}
+			if (o === 0x14)
+				return tick.reload;
+			if (o === 0x18)
+				glance();
+			if (o === 0x18)
+				return tick.control & 1 ? Math.max(0, tick.reload - Math.floor((cycles - tick.start) / scale())) : 0;
+			return undefined;
+		};
+		const writeTick = (o: number, v: number): boolean => {
+			if (o === 0x10) {
+				if (v & 1 && !(tick.control & 1))
+					tick.start = cycles;
+				tick.control = v & 7;
+			}
+			else if (o === 0x14) {
+				tick.reload = v & 0xFFFFFF;
+			}
+			else if (o === 0x18) {
+				tick.start = cycles;
+				tick.wrapped = false;
+			}
+			else {
+				return false;
+			}
+			begin();
+			return true;
+		};
+		const restarted = () => {
+			halted = true;
+			text('\n[程序请求了复位 / the program asked for a reset]\n');
+		};
+		let ring: () => void;
+		if (spec.core === 'm3') {
+			const cpu = kit.createCortexM3!(bus, (reason) => {
+				halted = true;
+				text(reason.startsWith('BKPT') ? '\n[程序停在断点指令上 / stopped at a breakpoint instruction]\n' : `\n[程序执行到不认识的指令，停了：${reason} / stopped at an unknown instruction]\n`);
+			}, restarted);
+			ring = cpu.tick;
+			core = cpu;
+			for (const page of [0, 0x400, 0x800, 0xC00]) {
+				blocks.set(0xE000E000 + page, {
+					read: o => readTick(page + o) ?? cpu.read(page + o),
+					write: (o, v) => writeTick(page + o, v) || cpu.write(page + o, v),
+				});
+			}
+			let zero = 0;
+			blocks.set(0xE0001000, {
+				read: (o) => {
+					if (o === 4)
+						glance();
+					return o === 4 ? (cycles - zero) >>> 0 : undefined;
+				},
+				write: (o, v) => {
+					if (o === 4)
+						zero = cycles - v;
+					return o === 4;
+				},
+			});
+			store.set(0xE0042000, 0x20036410);
+			cpu.reset(0x08000000);
+			step = cpu.step;
+			asleep = () => cpu.waiting;
+			where = () => cpu.regs[15]!;
+			regs = cpu.regs;
+			marks = cpu.marks;
+		}
+		else {
+			ring = () => {
 				core.pendingSystick = true;
 				core.interruptsUpdated = true;
 				core.waiting = false;
-			}
-			arm();
-		};
-		const host = {
-			logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-			onBreak: () => {
-				halted = true;
-				text('\n[程序停在断点指令上 / stopped at a breakpoint instruction]\n');
-			},
-			readUint32: (a: number) => bus.read32(a) >>> 0,
-			readUint16: bus.read16,
-			readUint8: bus.read8,
-			writeUint32: bus.write32,
-			writeUint16: bus.write16,
-			writeUint8: bus.write8,
-		};
-		const Core = new lib.Simulator().rp2040.core.constructor;
-		core = new Core(host);
-		core.VTOR = 0x08000000;
-		core.interruptPriorities = [0xFFFFFFFF, 0, 0, 0];
-		core.reset();
-		blocks.set(0xE000E000, {
-			read: (o) => {
-				if (o === 0x10) {
-					const v = tick.control | (tick.wrapped ? 0x10000 : 0);
-					tick.wrapped = false;
-					return v;
+			};
+			const host = {
+				logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+				onBreak: () => {
+					halted = true;
+					text('\n[程序停在断点指令上 / stopped at a breakpoint instruction]\n');
+				},
+				readUint32: (a: number) => bus.read32(a) >>> 0,
+				readUint16: bus.read16,
+				readUint8: bus.read8,
+				writeUint32: bus.write32,
+				writeUint16: bus.write16,
+				writeUint8: bus.write8,
+			};
+			const Core = new lib.Simulator().rp2040.core.constructor;
+			core = new Core(host);
+			core.VTOR = 0x08000000;
+			core.interruptPriorities = [0xFFFFFFFF, 0, 0, 0];
+			core.reset();
+			blocks.set(0xE000E000, {
+				read: (o) => {
+					if (o === 0x100 || o === 0x180)
+						return core.enabledInterrupts;
+					if (o === 0x200 || o === 0x280)
+						return core.pendingInterrupts;
+					return readTick(o);
+				},
+				write: (o, v) => {
+					if (writeTick(o, v))
+						return true;
+					if (o === 0x100) {
+						core.enabledInterrupts |= v;
+					}
+					else if (o === 0x180) {
+						core.enabledInterrupts &= ~v;
+					}
+					else if (o === 0x200) {
+						core.pendingInterrupts |= v;
+					}
+					else if (o === 0x280) {
+						core.pendingInterrupts &= ~v;
+						for (const n of lines)
+							core.pendingInterrupts |= 1 << n;
+					}
+					else {
+						store.set(0xE000E000 + o, v);
+					}
+					core.interruptsUpdated = true;
+					return true;
+				},
+			});
+			// 优先级寄存器和系统控制块在后两页
+			const priority = (o: number, v: number) => {
+				for (let i = 0; i < 4; i++) {
+					const bit = 1 << (o + i);
+					for (let level = 0; level < 4; level++)
+						core.interruptPriorities[level] &= ~bit;
+					core.interruptPriorities[(v >>> (8 * i + 6)) & 3] |= bit;
 				}
-				if (o === 0x14)
-					return tick.reload;
-				if (o === 0x18)
-					return tick.control & 1 ? Math.max(0, tick.reload - Math.floor((cycles - tick.start) / scale())) : 0;
-				if (o === 0x100 || o === 0x180)
-					return core.enabledInterrupts;
-				if (o === 0x200 || o === 0x280)
-					return core.pendingInterrupts;
-				return undefined;
-			},
-			write: (o, v) => {
-				if (o === 0x10) {
-					if (v & 1 && !(tick.control & 1))
-						tick.start = cycles;
-					tick.control = v & 7;
-					arm();
-				}
-				else if (o === 0x14) {
-					tick.reload = v & 0xFFFFFF;
-					arm();
-				}
-				else if (o === 0x18) {
-					tick.start = cycles;
-					tick.wrapped = false;
-					arm();
-				}
-				else if (o === 0x100) {
-					core.enabledInterrupts |= v;
-				}
-				else if (o === 0x180) {
-					core.enabledInterrupts &= ~v;
-				}
-				else if (o === 0x200) {
-					core.pendingInterrupts |= v;
-				}
-				else if (o === 0x280) {
-					core.pendingInterrupts &= ~v;
+				core.interruptsUpdated = true;
+			};
+			blocks.set(0xE000E400, {
+				write: (o, v) => {
+					store.set(0xE000E400 + o, v);
+					if (o < 32)
+						priority(o, v);
+					return true;
+				},
+			});
+			store.set(0xE000ED00, 0x410CC601);
+			blocks.set(0xE000EC00, {
+				read: o => (o === 0x108 ? core.VTOR : o === 0x104 ? core.IPSR : undefined),
+				write: (o, v) => {
+					store.set(0xE000EC00 + o, v);
+					if (o === 0x108) {
+						core.VTOR = v;
+					}
+					else if (o === 0x104) {
+						if (v & 0x10000000)
+							core.pendingPendSV = true;
+						core.interruptsUpdated = true;
+					}
+					else if (o === 0x10C && v & 4) {
+						restarted();
+					}
+					else if (o === 0x11C) {
+						core.SHPR2 = v;
+					}
+					else if (o === 0x120) {
+						core.SHPR3 = v;
+					}
+					return true;
+				},
+			});
+			step = () => {
+				if (core.interruptsUpdated) {
 					for (const n of lines)
 						core.pendingInterrupts |= 1 << n;
 				}
-				else {
-					store.set(0xE000E000 + o, v);
-				}
-				core.interruptsUpdated = true;
-				return true;
-			},
-		});
-		// 优先级寄存器和系统控制块在后两页
-		const priority = (o: number, v: number) => {
-			for (let i = 0; i < 4; i++) {
-				const bit = 1 << (o + i);
-				for (let level = 0; level < 4; level++)
-					core.interruptPriorities[level] &= ~bit;
-				core.interruptPriorities[(v >>> (8 * i + 6)) & 3] |= bit;
-			}
-			core.interruptsUpdated = true;
-		};
-		blocks.set(0xE000E400, {
-			write: (o, v) => {
-				store.set(0xE000E400 + o, v);
-				if (o < 32)
-					priority(o, v);
-				return true;
-			},
-		});
-		store.set(0xE000ED00, 0x410CC601);
-		blocks.set(0xE000EC00, {
-			read: o => (o === 0x108 ? core.VTOR : o === 0x104 ? core.IPSR : undefined),
-			write: (o, v) => {
-				store.set(0xE000EC00 + o, v);
-				if (o === 0x108) {
-					core.VTOR = v;
-				}
-				else if (o === 0x104) {
-					if (v & 0x10000000)
-						core.pendingPendSV = true;
-					core.interruptsUpdated = true;
-				}
-				else if (o === 0x10C && v & 4) {
-					halted = true;
-					text('\n[程序请求了复位 / the program asked for a reset]\n');
-				}
-				else if (o === 0x11C) {
-					core.SHPR2 = v;
-				}
-				else if (o === 0x120) {
-					core.SHPR3 = v;
-				}
-				return true;
-			},
-		});
-		step = () => {
-			if (core.interruptsUpdated) {
-				for (const n of lines)
-					core.pendingInterrupts |= 1 << n;
-			}
-			return core.executeInstruction();
-		};
-		asleep = () => core.waiting;
+				return core.executeInstruction();
+			};
+			asleep = () => core.waiting;
+			where = () => core.registers[15];
+			regs = core.registers;
+			marks = () => (core.N ? 1 : 0) | (core.Z ? 2 : 0) | (core.C ? 4 : 0) | (core.V ? 8 : 0);
+		}
 	}
 	else {
-		const cpu = createCpu(bus, (reason) => {
+		const cpu = kit.createRv32!(bus, (reason) => {
 			halted = true;
 			text(`\n[程序执行到不认识的指令，停了：${reason} / stopped at an unknown instruction]\n`);
-		});
+		}, !tiny);
 		const tick = { start: 0, base: 0, event: undefined as Timer | undefined, flag: 0 };
 		const STK = 0xE000F000;
 		const scale = () => (reg(STK) & 4 ? 1 : 8);
-		const count = () => (reg(STK) & 1 ? (tick.base + Math.floor((cycles - tick.start) / scale())) >>> 0 : tick.base);
+		const down = () => !tiny && !!(reg(STK) & 0x10);
+		const elapsed = () => Math.floor((cycles - tick.start) / scale());
+		const count = () => {
+			if (!(reg(STK) & 1))
+				return tick.base;
+			const n = down() ? tick.base - elapsed() : tick.base + elapsed();
+			return tiny ? n >>> 0 : n < 0 ? n + 2 ** 64 : n;
+		};
+		const target = () => (reg(STK + 0x10) >>> 0) + (tiny ? 0 : (reg(STK + 0x14) >>> 0) * 2 ** 32);
 		const update = () => irq(12, tick.flag && reg(STK) & 2);
 		const arm = () => {
 			cancel(tick.event);
 			tick.event = undefined;
-			if (reg(STK) & 1 && (reg(STK) & 0xA)) {
-				const left = ((reg(STK + 0x10) - count()) >>> 0) || 0x100000000;
-				tick.event = after(tick.start + (((count() - tick.base) >>> 0) + left) * scale() - cycles, () => {
-					tick.flag = 1;
-					if (reg(STK) & 8) {
-						tick.base = 0;
-						tick.start = cycles;
-					}
-					update();
+			if (!(reg(STK) & 1) || (tiny && !(reg(STK) & 0xA)))
+				return;
+			const left = down() ? count() : tiny ? ((target() - count()) >>> 0) || 2 ** 32 : target() - count();
+			if (left < 0)
+				return;
+			tick.event = after(tick.start + (elapsed() + left) * scale() - cycles, () => {
+				tick.flag = 1;
+				if (reg(STK) & 8) {
+					tick.base = down() ? target() : 0;
+					tick.start = cycles;
 					arm();
-				});
-			}
+				}
+				else if (tiny) {
+					arm();
+				}
+				update();
+			});
 		};
 		blocks.set(STK, {
-			read: o => (o === 4 ? tick.flag : o === 8 ? count() : undefined),
+			read: o => (o === 4 ? tick.flag : o === 8 ? (glance(), count() % 2 ** 32) : o === 0xC && !tiny ? Math.floor(count() / 2 ** 32) : undefined),
 			write: (o, v) => {
 				if (o === 4) {
 					tick.flag = v & 1;
 				}
 				else {
 					const now = count();
-					tick.base = o === 8 ? v : now;
+					const high = Math.floor(now / 2 ** 32) * 2 ** 32;
+					store.set(STK + o, o === 0 && !tiny ? v & ~0x20 : v);
+					tick.base = o === 8 ? high + v : o === 0xC && !tiny ? v * 2 ** 32 + now % 2 ** 32 : o === 0 && v & 0x20 && !tiny ? (down() ? target() : 0) : now;
 					tick.start = cycles;
-					store.set(STK + o, v);
 					irq(14, reg(STK) & 0x80000000);
 					arm();
 				}
@@ -1490,15 +1711,16 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 				return true;
 			},
 		});
+		const DATA = tiny ? 0xF4 : 0x380;
 		blocks.set(0xE0000000, {
 			write: (o, v) => {
 				store.set(0xE0000000 + o, v);
-				if (o === 0xF4 && v & 0x80) {
+				if (o === DATA && v & 0x80) {
 					const n = Math.min(7, (v & 0xF) - 4);
-					const words = [v, reg(0xE00000F8)];
+					const words = [v, reg(0xE0000004 + DATA)];
 					for (let i = 0; i < n; i++)
 						sent.push((words[(i + 1) >> 2]! >>> (8 * ((i + 1) & 3))) & 0xFF);
-					store.set(0xE00000F4, 0);
+					store.set(0xE0000000 + DATA, 0);
 				}
 				return true;
 			},
@@ -1527,7 +1749,32 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			return cpu.waiting ? 0 : cpu.step();
 		};
 		asleep = () => cpu.waiting;
+		where = () => cpu.pc;
+		regs = cpu.regs;
 	}
+	const seen = { pc: -1, touched: -1, marks: 0, others: 0, regs: new Int32Array(regs.length) };
+	const spinning = (pc: number): boolean => {
+		if (seen.pc !== pc && seen.touched === touched && ++seen.others < 64)
+			return false;
+		if (seen.pc !== pc || seen.touched !== touched) {
+			seen.others = 0;
+			seen.pc = pc;
+			seen.touched = touched;
+			seen.marks = -1;
+			return false;
+		}
+		const now = marks();
+		let same = seen.marks === now;
+		for (let i = 0; i < regs.length; i++) {
+			if (seen.regs[i] !== (regs[i]! | 0)) {
+				same = false;
+				seen.regs[i] = regs[i]!;
+			}
+		}
+		seen.marks = now;
+		seen.others = 0;
+		return same;
+	};
 
 	const flush = () => {
 		const now = nsAt(cycles);
@@ -1546,6 +1793,14 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			}
 			const rounded = Math.round(d * 1000) / 1000;
 			const freq = Math.round(hz / period(out!.tim));
+			if (servos.has(pin)) {
+				const wide = Math.round(d * period(out!.tim) / hz * 1e6);
+				if (wide !== level.sentDuty || freq !== level.sent)
+					emit({ type: 'servo', pin, us: wide, hz: freq });
+				level.sentDuty = wide;
+				level.sent = freq;
+				continue;
+			}
 			if (rounded !== level.sentDuty || freq !== level.sent) {
 				emit({ type: 'pwm', pin, freq, duty: rounded });
 				level.sentDuty = rounded;
@@ -1581,6 +1836,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		}
 		for (const device of devices.values())
 			device.flush();
+		gear?.flush();
 		if (sent.length) {
 			const out = decoder.decode(new Uint8Array(sent), { stream: true });
 			sent = [];
@@ -1591,6 +1847,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 	};
 	let sliceStart = 0;
 	let count = 0;
+	started = true;
 	return {
 		run: (ms, budget) => {
 			const begin = nsAt(cycles);
@@ -1604,13 +1861,19 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 						cycles = Math.max(cycles, Math.min(end, halted ? end : nextAt));
 						if (nextAt <= cycles)
 							fire();
-						if (!halted && irqDirty && !stm)
+						if (!halted && irqDirty && !arm)
 							step();
 						i += 20;
 						continue;
 					}
-					cycles += step();
+					const from = where();
+					const spent = step();
+					cycles += spent + skipped;
+					skipped = 0;
 					count++;
+					const to = where();
+					if (to <= from && spinning(to))
+						cycles = Math.max(cycles, Math.min(end, nextAt));
 					if (nextAt <= cycles)
 						fire();
 				}
@@ -1622,6 +1885,7 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 		},
 		now: nowMs,
 		press: (pin, down) => {
+			stir();
 			const before = input(pin);
 			if (down)
 				pressed.add(pin);
@@ -1630,10 +1894,15 @@ export function createMcu32(lib: any, image: FirmwareImage, config: ChipConfig, 
 			if (input(pin) !== before)
 				pinEdge(pin, !before);
 		},
-		setAdc: (pin, value) => analog.set(pin, Math.max(0, Math.min(65535, Math.round(value)))),
-		setSensor: (address, values) => devices.get(address)?.set(values as Record<string, number>),
+		setAdc: (pin, value) => void analog.set(pin, Math.max(0, Math.min(65535, Math.round(value)))),
+		setSensor: (key, values) => {
+			stir();
+			devices.get(key)?.set(values);
+			gear?.set(key, values);
+		},
 		send: (line) => {
-			const uart = uarts.find(u => reg(u.base + (stm ? 0 : 0xC)) & 4) ?? uarts[0]!;
+			stir();
+			const uart = uarts.find(u => reg(u.base + (g0 ? 0 : 0xC)) & 4) ?? uarts[0]!;
 			uart.rx.push(...new TextEncoder().encode(line));
 			for (const kick of kicks)
 				kick();

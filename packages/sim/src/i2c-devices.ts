@@ -120,7 +120,7 @@ export function createI2cDevices(list: Array<{ address: number; model: string }>
 				first = true;
 				if (read) {
 					const busy = measuring >= 0 && nowMs() - measuring < 75 ? 0x80 : 0;
-					const rh = Math.round(Math.min(100, Math.max(0, humidity)) / 100 * 1048576);
+					const rh = Math.min(0xFFFFF, Math.round(Math.min(100, Math.max(0, humidity)) / 100 * 1048576));
 					const tc = Math.round((Math.min(85, Math.max(-40, temperature)) + 50) / 200 * 1048576);
 					const raw = [busy | 0x18, (rh >> 12) & 255, (rh >> 4) & 255, ((rh & 15) << 4) | ((tc >> 16) & 15), (tc >> 8) & 255, tc & 255];
 					let crc = 0xFF;
@@ -269,10 +269,189 @@ export function createI2cDevices(list: Array<{ address: number; model: string }>
 			set: () => {},
 		};
 	};
+	/** 先写寄存器号、再接着读写的那一类 */
+	const registers = (size: number, hooks: { read: (at: number) => number; write?: (at: number, byte: number) => void; next?: (at: number) => number; set: (values: Record<string, number>) => void }): I2cDevice => {
+		let at = 0;
+		let first = true;
+		const step = () => {
+			at = (hooks.next?.(at) ?? at + 1) % size;
+		};
+		return {
+			start: (read) => {
+				first = !read;
+			},
+			write: (byte) => {
+				if (first) {
+					at = byte % size;
+					first = false;
+					return;
+				}
+				hooks.write?.(at, byte);
+				step();
+			},
+			read: () => {
+				const out = hooks.read(at) & 255;
+				step();
+				return out;
+			},
+			stop: () => {},
+			flush: () => {},
+			set: hooks.set,
+		};
+	};
+	const mpu6050 = (): I2cDevice => {
+		const regs = new Uint8Array(128);
+		const reset = () => {
+			regs.fill(0);
+			regs[0x6B] = 0x40;
+			regs[0x75] = 0x68;
+		};
+		reset();
+		const TAU = 120;
+		const axes = { tiltX: { from: 0, to: 0, at: 0 }, tiltY: { from: 0, to: 0, at: 0 } };
+		let shaken = -1e9;
+		let frame: number[] = [];
+		const measure = () => {
+			const now = nowMs();
+			const angle = (a: { from: number; to: number; at: number }) => a.to - (a.to - a.from) * Math.exp(-(now - a.at) / TAU);
+			const rate = (a: { from: number; to: number; at: number }) => (a.to - angle(a)) / TAU * 1000;
+			const [roll, pitch] = [angle(axes.tiltX) * Math.PI / 180, angle(axes.tiltY) * Math.PI / 180];
+			const since = now - shaken;
+			const shake = since < 600 ? Math.sin(since / 600 * Math.PI) * 1.6 * Math.sin(since / 14) : 0;
+			const g = 16384 >> ((regs[0x1C]! >> 3) & 3);
+			const dps = 131 / (1 << ((regs[0x1B]! >> 3) & 3));
+			const word = (v: number) => {
+				const n = Math.max(-32768, Math.min(32767, Math.round(v)));
+				return [(n >> 8) & 255, n & 255];
+			};
+			frame = [
+				...word((-Math.sin(pitch) + shake) * g),
+				...word((Math.sin(roll) * Math.cos(pitch) + shake * 0.6) * g),
+				...word((Math.cos(roll) * Math.cos(pitch) + shake * 0.4) * g),
+				...word((28 - 36.53) * 340),
+				...word(rate(axes.tiltX) * dps),
+				...word(rate(axes.tiltY) * dps),
+				...word(0),
+			];
+		};
+		return registers(128, {
+			read: (at) => {
+				if (at === 0x3A)
+					return 1;
+				if (at < 0x3B || at > 0x48)
+					return regs[at]!;
+				if (regs[0x6B]! & 0x40)
+					return 0;
+				if (at % 2 || !frame.length)
+					measure();
+				return frame[at - 0x3B]!;
+			},
+			write: (at, byte) => {
+				if (at === 0x6B && byte & 0x80)
+					reset();
+				else if (at !== 0x75)
+					regs[at] = byte;
+			},
+			set: (values) => {
+				for (const key of ['tiltX', 'tiltY'] as const) {
+					const a = axes[key];
+					const now = nowMs();
+					if (values[key] !== undefined)
+						axes[key] = { from: a.to - (a.to - a.from) * Math.exp(-(now - a.at) / TAU), to: values[key], at: now };
+				}
+				if (values.shake)
+					shaken = nowMs();
+			},
+		});
+	};
+	const as5600 = (): I2cDevice => {
+		const regs = new Uint8Array(32);
+		let angle = 0;
+		return registers(32, {
+			read: (at) => {
+				const raw = Math.floor((((angle % 360) + 360) % 360) / 360 * 4096) & 4095;
+				if (at === 0x0B)
+					return 0x20;
+				if (at === 0x0C || at === 0x0E)
+					return raw >> 8;
+				if (at === 0x0D || at === 0x0F)
+					return raw & 255;
+				return at === 0x1A ? 64 : at === 0x1B ? 7 : at === 0x1C ? 0xD0 : regs[at]!;
+			},
+			write: (at, byte) => {
+				regs[at] = byte;
+			},
+			next: at => (at === 0x0D || at === 0x0F || at === 0x1C ? at - 1 : at + 1),
+			set: (values) => {
+				angle = values.angle ?? angle;
+			},
+		});
+	};
+	const sht3x = (): I2cDevice => {
+		let temperature = 25;
+		let humidity = 50;
+		let command: number[] = [];
+		let out: number[] = [];
+		let at = 0;
+		const crc = (a: number, b: number) => {
+			let c = 0xFF;
+			for (const byte of [a, b]) {
+				c ^= byte;
+				for (let k = 0; k < 8; k++)
+					c = c & 0x80 ? ((c << 1) ^ 0x31) & 255 : (c << 1) & 255;
+			}
+			return [a, b, c];
+		};
+		return {
+			start: (read) => {
+				if (!read) {
+					command = [];
+					return;
+				}
+				at = 0;
+				const t = Math.round((Math.max(-45, Math.min(130, temperature)) + 45) / 175 * 65535);
+				const h = Math.round(Math.max(0, Math.min(100, humidity)) / 100 * 65535);
+				out = command[0] === 0xF3 ? crc(0, 0) : [...crc(t >> 8, t & 255), ...crc(h >> 8, h & 255)];
+			},
+			write: byte => void command.push(byte),
+			read: () => out[at++] ?? 0xFF,
+			stop: () => {},
+			flush: () => {},
+			set: (values) => {
+				temperature = values.temperature ?? temperature;
+				humidity = values.humidity ?? humidity;
+			},
+		};
+	};
+	const bh1750 = (): I2cDevice => {
+		let lux = 300;
+		let double = false;
+		let low = false;
+		return {
+			start: () => {
+				low = false;
+			},
+			write: (byte) => {
+				if (byte >= 0x10 && byte <= 0x23)
+					double = (byte & 0x0F) === 1;
+			},
+			read: () => {
+				const raw = Math.min(65535, Math.round(lux * (double ? 2.4 : 1.2)));
+				low = !low;
+				return low ? raw >> 8 : raw & 255;
+			},
+			stop: () => {},
+			flush: () => {},
+			set: (values) => {
+				lux = values.lux ?? lux;
+			},
+		};
+	};
 	const devices = new Map<number, I2cDevice>();
+	const plain: Record<string, () => I2cDevice> = { aht20, mpu6050, as5600, sht3x, bh1750 };
 	for (const device of list) {
-		if (device.model === 'aht20')
-			devices.set(device.address, aht20());
+		if (plain[device.model])
+			devices.set(device.address, plain[device.model]!());
 		else if (device.model === 'ssd1306')
 			devices.set(device.address, ssd1306(device.address));
 		else if (/^(?:ds3231|ds1307|pcf8563)$/.test(device.model))

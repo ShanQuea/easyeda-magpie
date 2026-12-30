@@ -21,19 +21,21 @@ export interface Rv32 {
 	interrupt: (n: number) => void;
 }
 
-export function createRv32(bus: Rv32Bus, stop: (reason: string) => void): Rv32 {
+export function createRv32(bus: Rv32Bus, stop: (reason: string) => void, full = false): Rv32 {
 	const x = new Int32Array(32);
 	const csr = new Map<number, number>();
 	const { read8, read16, read32, write8, write16, write32 } = bus;
 	const saved: number[][] = [];
-	const SAVED = [1, 5, 6, 7, 10, 11, 12, 13, 14, 15];
+	const SAVED = [1, 5, 6, 7, 10, 11, 12, 13, 14, 15, ...full ? [16, 17, 28, 29, 30, 31] : []];
+	/** LR.W 盯着的地址 */
+	let watch = -1;
 	let status = 0;
 	let inInterrupt = false;
 
 	const readCsr = (n: number) => (n === 0x300 || n === 0x800 ? status : csr.get(n) ?? 0);
 	const writeCsr = (n: number, value: number) => {
 		if (n === 0x300 || n === 0x800)
-			status = value & 0x1888;
+			status = value & (full ? 0x7888 : 0x1888);
 		else
 			csr.set(n, value);
 	};
@@ -51,6 +53,62 @@ export function createRv32(bus: Rv32Bus, stop: (reason: string) => void): Rv32 {
 			inInterrupt = saved.length > 0;
 		}
 		return 3;
+	};
+
+	/** 无符号乘法的高 32 位 */
+	const high = (a: number, b: number): number => {
+		const [al, ah, bl, bh] = [a & 0xFFFF, a >>> 16, b & 0xFFFF, b >>> 16];
+		const mid = ah * bl + ((al * bl) >>> 16);
+		const low = al * bh + (mid % 65536);
+		return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) | 0;
+	};
+	/** 乘除法（M 扩展） */
+	const multiply = (f3: number, a: number, b: number): number => {
+		const [ua, ub] = [a >>> 0, b >>> 0];
+		switch (f3) {
+			case 0: return Math.imul(a, b);
+			case 1: return (high(a, b) - (a < 0 ? b : 0) - (b < 0 ? a : 0)) | 0;
+			case 2: return (high(a, b) - (a < 0 ? b : 0)) | 0;
+			case 3: return high(a, b);
+			case 4: return b ? Math.trunc(a / b) | 0 : -1;
+			case 5: return b ? Math.trunc(ua / ub) | 0 : -1;
+			case 6: return b ? (a % b) | 0 : a;
+			default: return b ? (ua % ub) | 0 : a;
+		}
+	};
+	/** 原子指令（A 扩展） */
+	const atomic = (op: number, pc: number, at: number, b: number): number => {
+		const rd = (op >> 7) & 31;
+		const kind = op >>> 27;
+		if (kind === 3) {
+			const ok = watch === at;
+			if (ok)
+				write32(at, b);
+			watch = -1;
+			x[rd] = ok ? 0 : 1;
+			return 2;
+		}
+		const old = read32(at);
+		x[rd] = old;
+		if (kind === 2) {
+			watch = at;
+			return 2;
+		}
+		let value: number;
+		switch (kind) {
+			case 0: value = old + b; break;
+			case 1: value = b; break;
+			case 4: value = old ^ b; break;
+			case 8: value = old | b; break;
+			case 12: value = old & b; break;
+			case 16: value = Math.min(old, b); break;
+			case 20: value = Math.max(old, b); break;
+			case 24: value = Math.min(old >>> 0, b >>> 0); break;
+			case 28: value = Math.max(old >>> 0, b >>> 0); break;
+			default: return bad(op, pc);
+		}
+		write32(at, value | 0);
+		return 2;
 	};
 
 	/** 32 位指令 */
@@ -122,7 +180,10 @@ export function createRv32(bus: Rv32Bus, stop: (reason: string) => void): Rv32 {
 			case 0x33: {
 				const register = !!(op & 0x20);
 				const f7 = op >>> 25;
-				// 没有乘除法（RV32E 不带 M）
+				if (register && f7 === 1 && full) {
+					x[rd] = multiply(f3, a, x[rs2]!);
+					return f3 & 4 ? 9 : 2;
+				}
 				if (register && f7 !== 0 && f7 !== 0x20)
 					return bad(op, pc);
 				const b = register ? x[rs2]! : imm;
@@ -138,6 +199,8 @@ export function createRv32(bus: Rv32Bus, stop: (reason: string) => void): Rv32 {
 				}
 				return 1;
 			}
+			case 0x2F:
+				return full && f3 === 2 ? atomic(op, pc, a >>> 0, x[rs2]!) : bad(op, pc);
 			case 0x0F:
 				return 1;
 			case 0x73: {
@@ -188,6 +251,16 @@ export function createRv32(bus: Rv32Bus, stop: (reason: string) => void): Rv32 {
 			case 1:
 				x[low] = read8((x[high]! + (((op >> 12) & 1) | (((op >> 10) & 3) << 3) | (((op >> 5) & 3) << 1))) >>> 0);
 				return 2;
+			case 4: {
+				const near = (((op >> 8) & 7) << 1) | (((op >> 7) & 1) << (op & 0x20 ? 4 : 0));
+				const at = (x[2]! + near) >>> 0;
+				switch ((op >> 5) & 3) {
+					case 0: x[low] = read8(at); return 2;
+					case 1: x[low] = read16(at); return 2;
+					case 2: write8(at, x[low]! & 0xFF); return 1;
+					default: write16(at, x[low]! & 0xFFFF); return 1;
+				}
+			}
 			case 5:
 				write8((x[high]! + (((op >> 12) & 1) | (((op >> 10) & 3) << 3) | (((op >> 5) & 3) << 1))) >>> 0, x[low]! & 0xFF);
 				return 1;
@@ -294,6 +367,7 @@ export function createRv32(bus: Rv32Bus, stop: (reason: string) => void): Rv32 {
 			const base = (vector & ~3) >>> 0;
 			saved.push((csr.get(0x804) ?? 0) & 1 ? SAVED.map(r => x[r]!) : []);
 			inInterrupt = true;
+			watch = -1;
 			csr.set(0x341, cpu.pc);
 			csr.set(0x342, (0x80000000 | n) | 0);
 			status = (status & 8 ? 0x80 : 0) | 0x1800;

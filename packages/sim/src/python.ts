@@ -60,6 +60,16 @@ async def sleep_us(us):
 async def sleep(s):
     await _pause(s * 1000)
 
+async def _new(cls, *args, **kw):
+    # 构造函数里要等一等的类：先造出来，再等它的初始化跑完
+    o = object.__new__(cls)
+    await o.__sim_init__(*args, **kw)
+    return o
+
+async def _wait(x):
+    # 同名的方法有的要等、有的不用等
+    return (await x) if hasattr(x, 'send') else x
+
 async def _yield():
     p = simhw.pause()
     if p:
@@ -84,6 +94,11 @@ def _pin_id(p):
             s = s[len(prefix):]
     return int(s)
 
+def _check(id, use):
+    why = simhw.pin_check(id, use)
+    if why:
+        raise ValueError(why)
+
 class Pin:
     IN = 1
     OUT = 3
@@ -107,6 +122,7 @@ class Pin:
         self.id = _pin_id(id)
         self._mode = mode
         self._pull = pull
+        _check(self.id, 'in')
         self.init(mode, pull, value)
 
     def init(self, mode=-1, pull=-1, value=None, **kw):
@@ -114,6 +130,8 @@ class Pin:
             self._mode = mode
         if pull != -1:
             self._pull = pull
+        if self._mode in (3, 7):
+            _check(self.id, 'out')
         simhw.pin_mode(self.id, self._mode if self._mode is not None else -1, self._pull if self._pull is not None else -1)
         if value is not None:
             self.value(value)
@@ -184,6 +202,7 @@ class Signal:
 class PWM:
     def __init__(self, dest, freq=None, duty=None, duty_u16=None, duty_ns=None, invert=False, **kw):
         self._id = _pin_id(dest)
+        _check(self._id, 'out')
         self._freq = freq or 5000
         self._duty = 0
         self._invert = invert
@@ -241,7 +260,8 @@ class ADC:
     WIDTH_12BIT = 12
 
     def __init__(self, pin, atten=None, **kw):
-        self._id = _pin_id(pin)
+        self._id = simhw.adc_pin(pin) if isinstance(pin, int) else _pin_id(pin)
+        _check(self._id, 'adc')
         simhw.pin_mode(self._id, -2, -1)
 
     def read_u16(self):
@@ -324,17 +344,23 @@ class SPI:
     MSB = 0
     LSB = 1
 
-    def __init__(self, *args, **kw):
-        pass
+    def __init__(self, id=-1, *args, sck=None, mosi=None, miso=None, **kw):
+        self._sck = self._mosi = -1
+        self.init(sck=sck, mosi=mosi)
 
-    def init(self, *args, **kw):
-        pass
+    def init(self, *args, sck=None, mosi=None, **kw):
+        if sck is not None:
+            self._sck = _pin_id(sck)
+            _check(self._sck, 'out')
+        if mosi is not None:
+            self._mosi = _pin_id(mosi)
+            _check(self._mosi, 'out')
 
     def deinit(self):
         pass
 
     def write(self, buf):
-        return None
+        simhw.spi_write(self._sck, self._mosi, _hex(buf))
 
     def read(self, n, write=0):
         return bytes(n)
@@ -343,7 +369,7 @@ class SPI:
         return None
 
     def write_readinto(self, out, into):
-        return None
+        self.write(out)
 
 SoftSPI = SPI
 
@@ -432,9 +458,13 @@ def _call(cb, arg):
 def _service():
     out = []
     for pin, handler, trigger in list(_watch):
-        for edge in simhw.pin_edges(pin.id):
-            if (edge == 'F' and trigger & Pin.IRQ_FALLING) or (edge == 'R' and trigger & Pin.IRQ_RISING):
-                out.append(_call(handler, pin))
+        while True:
+            edges = simhw.pin_edges(pin.id)
+            for edge in edges:
+                if (edge == 'F' and trigger & Pin.IRQ_FALLING) or (edge == 'R' and trigger & Pin.IRQ_RISING):
+                    out.append(_call(handler, pin))
+            if not edges:
+                break
     now = simhw.now()
     for t in list(_timers):
         while t._cb is not None and t._due <= now:
@@ -475,7 +505,7 @@ def deepsleep(ms=0):
     raise KeyboardInterrupt
 
 def time_pulse_us(pin, level, timeout_us=1000000):
-    return -1
+    return simhw.pulse(_pin_id(pin), level, timeout_us)
 
 PWRON_RESET = 1
 HARD_RESET = 2
@@ -586,9 +616,40 @@ class SSD1306_SPI(SSD1306):
         super().__init__(width, height, external_vcc)
 `;
 
+const DHT = `import simhw
+
+class DHTBase:
+    def __init__(self, pin):
+        self.pin = pin
+        self.buf = bytearray(5)
+
+    def measure(self):
+        data = simhw.dht(self.pin.id)
+        if data is None:
+            raise OSError(110)
+        self.buf[:] = bytes.fromhex(data)
+
+class DHT11(DHTBase):
+    def humidity(self):
+        return self.buf[0]
+
+    def temperature(self):
+        t = self.buf[2]
+        return -t if self.buf[3] & 0x80 else t
+
+class DHT22(DHTBase):
+    def humidity(self):
+        return (self.buf[0] << 8 | self.buf[1]) * 0.1
+
+    def temperature(self):
+        t = ((self.buf[2] & 0x7F) << 8 | self.buf[3]) * 0.1
+        return -t if self.buf[2] & 0x80 else t
+`;
+
 export const PYTHON_SHIMS: Record<string, string> = {
 	'sim_time.py': SIM_TIME,
 	'machine.py': MACHINE,
 	'neopixel.py': NEOPIXEL,
 	'ssd1306.py': SSD1306,
+	'dht.py': DHT,
 };

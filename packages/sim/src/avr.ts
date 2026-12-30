@@ -91,7 +91,7 @@ export function createAvr(lib: any, image: FirmwareImage, config: ChipConfig, cr
 	const eeprom = new lib.AVREEPROM(cpu, new lib.EEPROMMemoryBackend(1024));
 	const spi = new lib.AVRSPI(cpu, lib.spiConfig, freq);
 	const watchdog = new lib.AVRWatchdog(cpu, lib.watchdogConfig, clock);
-	void [timers, eeprom, spi, watchdog];
+	void [timers, eeprom, watchdog];
 
 	const portB = new lib.AVRIOPort(cpu, lib.portBConfig);
 	const portC = new lib.AVRIOPort(cpu, lib.portCConfig);
@@ -108,6 +108,20 @@ export function createAvr(lib: any, image: FirmwareImage, config: ChipConfig, cr
 		return undefined;
 	};
 	const PINS = 22;
+	const highs = new Set(config.wired?.highs ?? []);
+	const gear = config.kit?.createPinDevices(config.wired, {
+		us: () => cpu.cycles / freq * 1e6,
+		at: (us, run) => cpu.addClockEvent(run, Math.max(1, Math.round(us * freq / 1e6))),
+		drive: (pin, high) => {
+			const where = at(pin);
+			where?.port.setPin(where.bit, high);
+		},
+	}, emit, config.kit.createTft);
+	spi.onByte = (value: number) => {
+		gear?.spi(value);
+		cpu.addClockEvent(() => spi.completeTransfer(0), spi.transferCycles);
+	};
+	const listening = new Set((config.wired?.echoes ?? []).map(e => e.echo));
 	const strips = new Set(config.strips ?? []);
 	interface Level { value: number; since: number; high: number; toggles: number; sent: number; sentDuty: number }
 	const levels = new Map<number, Level>();
@@ -132,9 +146,13 @@ export function createAvr(lib: any, image: FirmwareImage, config: ChipConfig, cr
 	};
 	const watch = (pin: number) => {
 		const { port, bit } = at(pin)!;
-		port.setPin(bit, true);
+		port.setPin(bit, !highs.has(pin) && !listening.has(pin));
 		port.addListener(() => {
-			const high = port.pinState(bit) === 1;
+			const state = port.pinState(bit);
+			const high = state === 1;
+			gear?.edge(pin, state === 0 ? 'low' : high ? 'high' : 'free');
+			if (gear?.owns(pin))
+				return;
 			const now = cpu.cycles;
 			if (strips.has(pin)) {
 				let d = decoders.get(pin);
@@ -240,6 +258,7 @@ export function createAvr(lib: any, image: FirmwareImage, config: ChipConfig, cr
 		}
 		for (const device of devices.values())
 			device.flush();
+		gear?.flush();
 		if (sent.length) {
 			const text = decoder.decode(new Uint8Array(sent), { stream: true });
 			sent = [];
@@ -273,13 +292,16 @@ export function createAvr(lib: any, image: FirmwareImage, config: ChipConfig, cr
 		now: nowMs,
 		press: (pin, down) => {
 			const where = at(pin);
-			where?.port.setPin(where.bit, !down);
+			where?.port.setPin(where.bit, highs.has(pin) ? down : !down);
 		},
 		setAdc: (pin, value) => {
 			if (pin >= 14 && pin <= 19)
 				adc.channelValues[pin - 14] = Math.max(0, Math.min(65535, value)) / 65535 * 5;
 		},
-		setSensor: (address, values) => devices.get(address)?.set(values as Record<string, number>),
+		setSensor: (key, values) => {
+			devices.get(key)?.set(values);
+			gear?.set(key, values);
+		},
 		send: text => incoming.push(...new TextEncoder().encode(text)),
 		instructions: () => count,
 	};

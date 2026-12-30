@@ -5,6 +5,8 @@ type SimEvent = import('./engine').SimEvent;
 type SimBoard = import('./board').SimBoard;
 type SimPart = import('./board').SimPart;
 type OledEvent = Extract<SimEvent, { type: 'oled' }>;
+type TftEvent = Extract<SimEvent, { type: 'tft' }>;
+type Slider = import('./board').SimSlider;
 type Chip = import('./chip').Chip;
 type FirmwareImage = import('./chip').FirmwareImage;
 
@@ -13,6 +15,9 @@ export interface PageLib {
 	mapTraceback: (text: string, lineMap: number[]) => string;
 	createHardware: (config: Parameters<typeof import('./engine').createHardware>[0]) => Hardware;
 	createI2cDevices: typeof import('./i2c-devices').createI2cDevices;
+	createTft: typeof import('./tft').createTft;
+	createPinDevices: typeof import('./pin-devices').createPinDevices;
+	pinTrouble: typeof import('./chips').pinTrouble;
 	runFirmware: (mp: any, hw: Hardware, source: string, shims: Record<string, string>, prepare: PageLib['prepareFirmware'], map: PageLib['mapTraceback']) => Promise<RunResult>;
 	shims: Record<string, string>;
 	/** 能跑编译固件的主控才有 */
@@ -32,7 +37,7 @@ export interface ChipLib {
 export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string; chip?: string } | null, lib: PageLib): void {
 	const zh = board.locale === 'zh';
 	const arduino = board.chip === 'atmega328p';
-	const ported = board.chip === 'stm32g030' || board.chip === 'ch32v003';
+	const ported = /^(?:stm32|ch32)/.test(board.chip ?? '');
 	const micropython = !arduino && !ported;
 	const pinName = (pin: number) => (ported ? `P${'ABCDEF'[pin >> 4]}${pin & 15}` : !arduino ? `GPIO${pin}` : pin >= 14 && pin <= 19 ? `A${pin - 14}` : `D${pin}`);
 	let mp: any;
@@ -67,6 +72,24 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 					img.data[i + 3] = 255;
 				}
 			}
+		}
+		ctx.putImageData(img, 0, 0);
+	};
+	const paintTft = (event: TftEvent, canvas: HTMLCanvasElement, light: number) => {
+		const { width: w, height: h, pixels } = event;
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext('2d')!;
+		const img = ctx.createImageData(w, h);
+		const k = event.on ? light : 0;
+		for (let i = 0; i < w * h; i++) {
+			const c = pixels[i]!;
+			const inside = !event.round || Math.hypot(i % w - w / 2 + 0.5, Math.floor(i / w) - h / 2 + 0.5) <= w / 2;
+			const at = i * 4;
+			img.data[at] = inside ? 8 + ((c >> 11) * 255 / 31 - 8) * k : 0;
+			img.data[at + 1] = inside ? 9 + (((c >> 5) & 63) * 255 / 63 - 9) * k : 0;
+			img.data[at + 2] = inside ? 12 + ((c & 31) * 255 / 31 - 12) * k : 0;
+			img.data[at + 3] = 255;
 		}
 		ctx.putImageData(img, 0, 0);
 	};
@@ -120,27 +143,40 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 	};
 
 	const buttonPins = board.parts.flatMap(p => (p.kind === 'button' ? [p.pin] : []));
+	const plainKeys = board.parts.filter(p => p.kind === 'button' && !p.title).length;
 	const nameOf = (part: SimPart): string => {
 		if (part.kind === 'button')
-			return buttonPins.length > 1 ? `${t('按键', 'Button')} ${buttonPins.indexOf(part.pin) + 1}` : t('按键', 'Button');
+			return part.title ?? (plainKeys > 1 ? `${t('按键', 'Button')} ${buttonPins.indexOf(part.pin) + 1}` : t('按键', 'Button'));
 		const base = (p: SimPart) => (p.kind === 'knob'
 			? p.light ? t('光线', 'Light') : p.title || t('旋钮', 'Knob')
-			: ({ ws2812: t('彩灯', 'Lights'), led: t('指示灯', 'LED'), buzzer: t('蜂鸣器', 'Buzzer'), motor: t('震动', 'Vibration'), oled: t('屏幕', 'Display'), sensor: t('温湿度', 'Climate'), clock: t('时钟', 'Clock'), mcu: t('主控', 'MCU') } as Record<string, string>)[p.kind] ?? p.label);
+			: 'title' in p && p.title ? p.title : ({ ws2812: t('彩灯', 'Lights'), led: t('指示灯', 'LED'), buzzer: t('蜂鸣器', 'Buzzer'), motor: t('震动', 'Vibration'), oled: t('屏幕', 'Display'), tft: t('彩屏', 'Colour display'), pir: t('人体感应', 'Motion'), servo: t('舵机', 'Servo'), relay: t('继电器', 'Relay'), sensor: t('温湿度', 'Climate'), clock: t('时钟', 'Clock'), mcu: t('主控', 'MCU') } as Record<string, string>)[p.kind] ?? p.label);
 		const same = board.parts.filter(p => p.kind !== 'button' && base(p) === base(part));
 		return same.length > 1 ? `${base(part)} ${same.indexOf(part) + 1}` : base(part);
 	};
 	const pinOf = (part: SimPart) => ('pin' in part ? pinName(part.pin) : '');
 	const detail = (part: SimPart) => [part.refs?.join('、') ?? part.label, pinOf(part)].filter(Boolean).join(' · ');
-	const sensorValues = new Map<number, { temperature: number; humidity: number }>();
+	const slidersOf = (part: SimPart): Slider[] => (part.kind !== 'sensor'
+		? []
+		: part.sliders ?? [
+			{ key: 'temperature', name: t('温度', 'Temperature'), min: -10, max: 50, step: 0.5, value: 25, unit: '°C' },
+			{ key: 'humidity', name: t('湿度', 'Humidity'), min: 0, max: 100, value: 50, unit: '%' },
+		]);
+	const sensorValues = new Map<number, Record<string, number>>();
+	const said = new Map<string, string>();
 	const clockShift = new Map<number, number>();
 	const localNow = () => Date.now() - new Date().getTimezoneOffset() * 60000;
 	const clockStart = () => [...clockShift.values()].map(shift => ({ at: localNow() + shift }))[0];
-	const readingText = (address: number) => {
+	const readingText = (address: number | string) => {
+		if (typeof address === 'string')
+			return said.get(address) ?? '';
 		const shift = clockShift.get(address);
 		if (shift !== undefined)
 			return new Date(localNow() + shift).toISOString().slice(11, 16);
 		const v = sensorValues.get(address);
-		return v ? `${v.temperature.toFixed(1)}°C ${Math.round(v.humidity)}%` : '';
+		const part = board.parts.find(p => p.kind === 'sensor' && p.address === address);
+		if (!v || !part)
+			return '';
+		return slidersOf(part).map(k => `${k.step === 0.5 ? v[k.key]!.toFixed(1) : k.dial ? Math.round((v[k.key]! % 360 + 360) % 360) : v[k.key]}${k.unit}`).join(' ');
 	};
 	const views: { current?: View } = {};
 	let chipRun: { chip: Chip; stopped: boolean } | null = null;
@@ -155,7 +191,9 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 		strip: (pin: number, colors: number[][]) => void;
 		level: (pin: number, value: number) => void;
 		oled: (event: OledEvent) => void;
-		reading: (address: number) => void;
+		tft: (event: TftEvent, light: number) => void;
+		/** 传感器按地址，舵机、继电器按编号 */
+		reading: (key: number | string) => void;
 		press: (pin: number, down: boolean) => void;
 		point: (part?: SimPart) => void;
 		clear: () => void;
@@ -216,9 +254,22 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 		if (board.text)
 			svgEl('text', { 'x': board.text.at[0], 'y': Y(board.text.at[1]) + board.text.height * 0.36, 'text-anchor': 'middle', 'style': `font-size: ${board.text.height}px; font-weight: 700; fill: rgb(${paint[3].join(',')})` }, partsLayer).textContent = board.text.value;
 		const strips = new Map<number, Array<{ lens: SVGElement; halo: SVGElement }>>();
-		const singles = new Map<number, Array<{ lens: SVGElement; halo: SVGElement; color: string }>>();
+		const singles = new Map<number, Array<{ lens: SVGElement; halo: SVGElement; color: string; low: boolean }>>();
+		const tfts = new Map<string, { back: SVGElement; image: SVGElement; canvas: HTMLCanvasElement; at: [number, number]; size: string }>();
+		/** 彩屏按画面的长宽摆，长边 22 毫米 */
+		const fitTft = (s: { back: SVGElement; image: SVGElement; at: [number, number]; size: string }, w: number, h: number) => {
+			s.size = `${w}x${h}`;
+			const k = 22 / Math.max(w, h);
+			const [pw, ph] = [w * k, h * k];
+			const put = (node: SVGElement, m: number) => {
+				for (const [key, v] of Object.entries({ x: s.at[0] - pw / 2 - m, y: Y(s.at[1]) - ph / 2 - m, width: pw + 2 * m, height: ph + 2 * m }))
+					node.setAttribute(key, String(v));
+			};
+			put(s.back, 1.6);
+			put(s.image, 0);
+		};
 		const oleds = new Map<number, { image: SVGElement; canvas: HTMLCanvasElement }>();
-		const readings = new Map<number, SVGElement>();
+		const readings = new Map<number | string, SVGElement>();
 		const caps = new Map<number, SVGElement>();
 		for (const part of board.parts) {
 			if (part.kind === 'ws2812') {
@@ -253,7 +304,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				const [x, y] = part.at;
 				const halo = svgEl('circle', { cx: x, cy: Y(y), r: 3, fill: part.color, opacity: 0, filter: 'url(#glow)' }, glowLayer);
 				const lens = svgEl('circle', { 'cx': x, 'cy': Y(y), 'r': 1.1, 'fill': '#3b1515', 'stroke': '#777', 'stroke-width': 0.12 }, lightLayer);
-				singles.set(part.pin, [...singles.get(part.pin) ?? [], { lens, halo, color: part.color }]);
+				singles.set(part.pin, [...singles.get(part.pin) ?? [], { lens, halo, color: part.color, low: !!part.low }]);
 				labelOf(x, Y(y) + 3.4, part.label);
 			}
 			else if (part.kind === 'oled') {
@@ -266,10 +317,31 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				oleds.set(part.address, { image, canvas: doc.createElement('canvas') });
 				labelOf(x, Y(y) + sh / 2 + 4, part.label);
 			}
+			else if (part.kind === 'tft') {
+				const s = {
+					back: svgEl('rect', { 'rx': 0.8, 'fill': '#16306b', 'stroke': '#0f2457', 'stroke-width': 0.2 }, partsLayer),
+					image: svgEl('image', { preserveAspectRatio: 'none' }, partsLayer),
+					canvas: doc.createElement('canvas'),
+					at: part.at,
+					size: '',
+				};
+				fitTft(s, part.width ?? 240, part.height ?? 240);
+				tfts.set(part.id, s);
+			}
+			else if (part.kind === 'servo' || part.kind === 'relay' || part.kind === 'pir') {
+				const [x, y] = part.at;
+				if (part.kind === 'pir')
+					svgEl('circle', { 'cx': x, 'cy': Y(y), 'r': 3.6, 'fill': '#f2f2ee', 'stroke': '#b9bec5', 'stroke-width': 0.3 }, partsLayer);
+				else
+					svgEl('rect', { 'x': x - 4.5, 'y': Y(y) - 3, 'width': 9, 'height': 6, 'rx': 0.5, 'fill': part.kind === 'servo' ? '#17191c' : '#1f58b8', 'stroke': '#61666d', 'stroke-width': 0.2 }, partsLayer);
+				labelOf(x, Y(y) + 5.4, nameOf(part));
+				if (part.kind !== 'pir')
+					readings.set(part.id, labelOf(x, Y(y) + 7.6, '', 'reading'));
+			}
 			else if (part.kind === 'sensor' || part.kind === 'clock') {
 				const [x, y] = part.at;
 				svgEl('rect', { 'x': x - 1.5, 'y': Y(y) - 1.5, 'width': 3, 'height': 3, 'rx': 0.3, 'fill': '#222', 'stroke': '#888', 'stroke-width': 0.12 }, partsLayer);
-				labelOf(x, Y(y) - 2.4, part.label);
+				labelOf(x, Y(y) - 2.4, nameOf(part));
 				readings.set(part.address, labelOf(x, Y(y) + 3.6, readingText(part.address), 'reading'));
 			}
 			else if (part.kind === 'mcu') {
@@ -281,8 +353,9 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				name.textContent = part.label.replace(/[（(].*$/, '').replace(/\s*主控$/, '').trim();
 			}
 		}
-		const single = (pin: number, level: number) => {
+		const single = (pin: number, value: number, off = false) => {
 			for (const led of singles.get(pin) ?? []) {
+				const level = off ? 0 : led.low ? 1 - value : value;
 				led.lens.setAttribute('fill', level > 0.02 ? led.color : '#3b1515');
 				led.halo.setAttribute('opacity', String(Math.min(0.9, level)));
 			}
@@ -295,7 +368,16 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				led.halo.setAttribute('fill', fill);
 				led.halo.setAttribute('opacity', String(look.glow));
 			}),
-			level: single,
+			level: (pin, value) => single(pin, value),
+			tft: (event, light) => {
+				const s = tfts.get(event.id);
+				if (!s)
+					return;
+				if (s.size !== `${event.width}x${event.height}`)
+					fitTft(s, event.width, event.height);
+				paintTft(event, s.canvas, light);
+				s.image.setAttribute('href', s.canvas.toDataURL());
+			},
 			oled: (event) => {
 				const o = oleds.get(event.address);
 				if (o) {
@@ -318,8 +400,8 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 					}
 				}
 				for (const pin of singles.keys())
-					single(pin, 0);
-				for (const o of oleds.values())
+					single(pin, 0, true);
+				for (const o of [...oleds.values(), ...tfts.values()])
 					o.image.removeAttribute('href');
 			},
 			look: (command, value) => {
@@ -352,7 +434,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 		const state = new Float32Array(G * 4);
 		let dirty = true;
 		const strips = new Map<number, number[]>();
-		const singles = new Map<number, Array<{ g: number; rgb: [number, number, number] }>>();
+		const singles = new Map<number, Array<{ g: number; rgb: [number, number, number]; low: boolean }>>();
 		const buttons = new Map<number, number[]>();
 		const buttonOfGroup = new Map<number, number>();
 		const glows: Array<{ g: number; rgb: [number, number, number]; level: number }> = [];
@@ -363,7 +445,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				strips.set(part.pin, [...strips.get(part.pin) ?? [], ...groups]);
 			}
 			else if (part.kind === 'led') {
-				singles.set(part.pin, [...singles.get(part.pin) ?? [], ...groups.map(g => ({ g, rgb: hexRgb(part.color) }))]);
+				singles.set(part.pin, [...singles.get(part.pin) ?? [], ...groups.map(g => ({ g, rgb: hexRgb(part.color), low: !!part.low }))]);
 			}
 			else if (part.kind === 'button') {
 				buttons.set(part.pin, groups);
@@ -412,7 +494,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 			} });
 			return node;
 		};
-		const readings = new Map<number, HTMLElement>();
+		const readings = new Map<number | string, HTMLElement>();
 		const names = new Map<SimPart, HTMLElement>();
 		const missing: string[] = [];
 		for (const part of board.parts) {
@@ -429,16 +511,17 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				tag(g, `${nameOf(part)}${part.refs?.[0] ? ` ${part.refs[0]}` : ''} · ${t('不在板上', 'off the board')}`, 'warn');
 			}
 			else if (part.kind === 'button') {
-				names.set(part, tag(g, buttonPins.length > 1 ? String(buttonPins.indexOf(part.pin) + 1) : t('按我', 'Press'), 'num'));
+				names.set(part, tag(g, part.title ? 'BOOT' : plainKeys > 1 ? String(buttonPins.indexOf(part.pin) + 1) : t('按我', 'Press'), part.title ? 'name' : 'num'));
 			}
-			else if (part.kind === 'sensor' || part.kind === 'clock') {
+			else if (part.kind === 'sensor' || part.kind === 'clock' || part.kind === 'servo' || part.kind === 'relay') {
 				const node = tag(g, `${nameOf(part)} `, 'name');
-				const value = el('b', {}, readingText(part.address));
+				const key = 'address' in part ? part.address : part.id;
+				const value = el('b', {}, readingText(key));
 				node.append(value);
-				readings.set(part.address, value);
+				readings.set(key, value);
 				names.set(part, node);
 			}
-			else if (part.kind !== 'ws2812' && part.kind !== 'oled') {
+			else if (part.kind !== 'ws2812' && part.kind !== 'oled' && part.kind !== 'tft') {
 				names.set(part, tag(g, nameOf(part), 'name'));
 			}
 		}
@@ -451,8 +534,10 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 			board.notes.push(t(`离板子远的 ${scene.omitted} 个元件和模拟无关，没有画出来`, `${scene.omitted} parts far from the board are not shown`));
 
 		interface Screen { canvas: HTMLCanvasElement; quad: number[]; face: number[]; body: number[][]; skin: HTMLCanvasElement; skinTexture: WebGLTexture | null; texture: WebGLTexture | null }
-		const screens = new Map<number, Screen>();
-		const moduleSkin = (w: number, h: number) => {
+		const screens = new Map<number | string, Screen>();
+		/** 彩屏的画面换了长宽，模块跟着重摆 */
+		const refit = new Map<string, (w: number, h: number) => void>();
+		const moduleSkin = (w: number, h: number, pins: number, glassBox: [number, number, number, number]) => {
 			const k = 24;
 			const c = doc.createElement('canvas');
 			c.width = Math.round(w * k);
@@ -470,8 +555,8 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				ctx.arc(x * k, y * k, 1.05 * k, 0, 7);
 				ctx.fill();
 			}
-			for (let i = 0; i < 4; i++) {
-				const x = w / 2 + (i - 1.5) * 2.54;
+			for (let i = 0; i < pins; i++) {
+				const x = w / 2 + (i - (pins - 1) / 2) * 2.54;
 				ctx.fillStyle = '#c9a35a';
 				ctx.beginPath();
 				ctx.arc(x * k, 2.2 * k, 0.85 * k, 0, 7);
@@ -480,18 +565,19 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				ctx.fillRect((x - 0.32) * k, (2.2 - 0.32) * k, 0.64 * k, 0.64 * k);
 			}
 			ctx.fillStyle = '#07080a';
-			ctx.fillRect((w / 2 - 13) * k, 5 * k, 26 * k, 15.5 * k);
-			const glass = ctx.createLinearGradient(0, 5 * k, 0, 20.5 * k);
+			const [gx, gy, gw, gh] = glassBox.map(v => v * k) as [number, number, number, number];
+			ctx.fillRect(gx, gy, gw, gh);
+			const glass = ctx.createLinearGradient(0, gy, 0, gy + gh);
 			glass.addColorStop(0, 'rgba(255,255,255,.02)');
 			glass.addColorStop(1, 'rgba(255,255,255,.09)');
 			ctx.fillStyle = glass;
-			ctx.fillRect((w / 2 - 13) * k, 5 * k, 26 * k, 15.5 * k);
+			ctx.fillRect(gx, gy, gw, gh);
 			return c;
 		};
 		const boardBox = scene.groups[0]!.box;
 		const boardCenter = [(boardBox[0] + boardBox[3]) / 2, (boardBox[1] + boardBox[4]) / 2];
 		for (const part of board.parts) {
-			if (part.kind !== 'oled')
+			if (part.kind !== 'oled' && part.kind !== 'tft')
 				continue;
 			const g = groupsOf(part).find(x => x >= 0);
 			if (g === undefined)
@@ -503,25 +589,52 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 			const toward = alongX ? Math.sign(boardCenter[1]! - hy) || -1 : Math.sign(boardCenter[0]! - hx) || -1;
 			const away: [number, number] = alongX ? [0, toward] : [toward, 0];
 			const right: [number, number] = [-away[1], away[0]];
-			const [W, H] = [27.3, 27.8];
 			const z = b[5] + 0.3;
 			const at = (u: number, v: number, dz = 0): number[] => [hx + right[0] * u + away[0] * (v - 2.2), hy + right[1] * u + away[1] * (v - 2.2), z + dz];
 			const rect = (u0: number, v0: number, u1: number, v1: number, dz: number) => [...at(u0, v0, dz), ...at(u1, v0, dz), ...at(u1, v1, dz), ...at(u0, v1, dz)];
 			const wall = (u0: number, v0: number, u1: number, v1: number) => [...at(u0, v0), ...at(u1, v1), ...at(u1, v1, 1.2), ...at(u0, v0, 1.2)];
-			screens.set(part.address, {
-				canvas: doc.createElement('canvas'),
-				skin: moduleSkin(W, H),
-				face: rect(-W / 2, 0, W / 2, H, 1.2),
-				body: [rect(-W / 2, 0, W / 2, H, 0), wall(-W / 2, 0, W / 2, 0), wall(W / 2, 0, W / 2, H), wall(W / 2, H, -W / 2, H), wall(-W / 2, H, -W / 2, 0)],
-				quad: rect(-11, 6.8, 11, 17.8, 1.3),
-				skinTexture: null,
-				texture: null,
-			});
+			const pins = part.kind === 'oled' ? 4 : 8;
+			const shape = (w: number, h: number, m: number) => {
+				const [W, H] = [Math.max(w + 2 * m, pins * 2.54 + 4), h + 10 + m];
+				return {
+					top: H,
+					skin: moduleSkin(W, H, pins, [W / 2 - w / 2 - 1.6, 5, w + 3.2, h + 3.4]),
+					face: rect(-W / 2, 0, W / 2, H, 1.2),
+					body: [rect(-W / 2, 0, W / 2, H, 0), wall(-W / 2, 0, W / 2, 0), wall(W / 2, 0, W / 2, H), wall(W / 2, H, -W / 2, H), wall(-W / 2, H, -W / 2, 0)],
+					quad: rect(-w / 2, 6.8, w / 2, 6.8 + h, 1.3),
+				};
+			};
+			const sized = (w: number, h: number) => shape(32 * w / Math.max(w, h), 32 * h / Math.max(w, h), 2.6);
+			const first = part.kind === 'oled' ? shape(22, 11, 2.65) : sized(part.width ?? 240, part.height ?? 240);
+			let top = part.kind === 'oled' ? 27.8 : first.top;
+			const made: Screen = { canvas: doc.createElement('canvas'), ...first, skinTexture: null, texture: null };
+			if (part.kind === 'oled') {
+				// 0.96 寸模块比屏幕高一截
+				const [W, H] = [27.3, 27.8];
+				Object.assign(made, {
+					skin: moduleSkin(W, H, 4, [W / 2 - 13, 5, 26, 15.5]),
+					face: rect(-W / 2, 0, W / 2, H, 1.2),
+					body: [rect(-W / 2, 0, W / 2, H, 0), wall(-W / 2, 0, W / 2, 0), wall(W / 2, 0, W / 2, H), wall(W / 2, H, -W / 2, H), wall(-W / 2, H, -W / 2, 0)],
+				});
+			}
+			else {
+				let size = `${part.width ?? 240}x${part.height ?? 240}`;
+				refit.set(part.id, (w, h) => {
+					if (size === `${w}x${h}`)
+						return;
+					size = `${w}x${h}`;
+					const next = sized(w, h);
+					top = next.top;
+					Object.assign(made, next);
+					made.skinTexture = still(made.skin);
+				});
+			}
+			screens.set(part.kind === 'oled' ? part.address : part.id, made);
 			labels.push({ node: (() => {
-				const node = el('div', { class: 'tag name module' }, t('屏幕（插在排针上）', 'Display (plugs into the header)'));
+				const node = el('div', { class: 'tag name module' }, part.kind === 'tft' ? t('彩屏（插在排针上）', 'Colour display (plugs into the header)') : t('屏幕（插在排针上）', 'Display (plugs into the header)'));
 				overlay.append(node);
 				return node;
-			})(), at: () => at(0, H, 1.3) as [number, number, number] });
+			})(), at: () => at(0, top, 1.3) as [number, number, number] });
 		}
 
 		const api: View = {
@@ -532,7 +645,18 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				const look = lightOf(colors[i] ?? [0, 0, 0]);
 				light(g, look.rgb, look.glow);
 			}),
-			level: (pin, value) => (singles.get(pin) ?? []).forEach(led => light(led.g, led.rgb, value > 0.02 ? 0.35 + 0.65 * value : 0)),
+			level: (pin, value) => (singles.get(pin) ?? []).forEach((led) => {
+				const v = led.low ? 1 - value : value;
+				light(led.g, led.rgb, v > 0.02 ? 0.35 + 0.65 * v : 0);
+			}),
+			tft: (event, light) => {
+				const s = screens.get(event.id);
+				if (!s || !gl)
+					return;
+				refit.get(event.id)?.(event.width, event.height);
+				paintTft(event, s.canvas, light);
+				uploadScreen(s);
+			},
 			oled: (event) => {
 				const s = screens.get(event.address);
 				if (s) {
@@ -717,7 +841,9 @@ void main() {
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.canvas);
 			dirty = true;
 		}
-		const still = (source: HTMLCanvasElement) => {
+		function still(source: HTMLCanvasElement) {
+			if (!gl)
+				return null;
 			const texture = gl.createTexture();
 			gl.bindTexture(gl.TEXTURE_2D, texture);
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -726,7 +852,7 @@ void main() {
 			gl.generateMipmap(gl.TEXTURE_2D);
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
 			return texture;
-		};
+		}
 		for (const s of screens.values()) {
 			s.canvas.width = 1;
 			s.canvas.height = 1;
@@ -1173,26 +1299,109 @@ void main() {
 			chipRun?.chip.setAdc(part.pin, raw);
 		});
 	};
-	if (sensors.length || knobs.some(k => k.light)) {
+	const dial = (box: HTMLElement, part: SimPart, name: string, change: (value: number) => void) => {
+		const row = el('div', { class: 'turn' });
+		const knob = el('div', { 'class': 'dial', 'role': 'slider', 'tabindex': '0', 'aria-label': name, 'aria-valuemin': '0', 'aria-valuemax': '360', 'aria-valuenow': '0' });
+		const value = el('b', {}, '0°');
+		let angle = 0;
+		const set = (next: number) => {
+			angle = next;
+			const shown = Math.round((angle % 360 + 360) % 360) % 360;
+			knob.style.setProperty('--turn', `${angle}deg`);
+			knob.setAttribute('aria-valuenow', String(shown));
+			value.textContent = `${shown}°`;
+			change(angle);
+		};
+		let last: number | undefined;
+		const pointAt = (event: PointerEvent) => {
+			const r = knob.getBoundingClientRect();
+			return Math.atan2(event.clientY - r.top - r.height / 2, event.clientX - r.left - r.width / 2) * 180 / Math.PI;
+		};
+		knob.addEventListener('pointerdown', (event) => {
+			knob.setPointerCapture(event.pointerId);
+			last = pointAt(event);
+		});
+		knob.addEventListener('pointermove', (event) => {
+			if (last === undefined)
+				return;
+			const now = pointAt(event);
+			set(angle + ((now - last + 540) % 360) - 180);
+			last = now;
+		});
+		for (const type of ['pointerup', 'pointercancel'])
+			knob.addEventListener(type, () => (last = undefined));
+		knob.addEventListener('wheel', (event) => {
+			event.preventDefault();
+			set(angle + Math.sign(event.deltaY) * 5);
+		}, { passive: false });
+		knob.addEventListener('keydown', (event) => {
+			const step = ({ ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5 } as Record<string, number>)[event.key];
+			if (step) {
+				event.preventDefault();
+				set(angle + step);
+			}
+		});
+		const words = el('div');
+		words.append(el('span', {}, name), value, el('small', {}, t('按住转，滚轮也行', 'Drag around it, or scroll')));
+		row.append(knob, words);
+		link(row, part);
+		box.append(row);
+	};
+	const pirs = board.parts.flatMap(p => (p.kind === 'pir' ? [p] : []));
+	const setSensor = (key: number, values: Record<string, number>) => {
+		current?.hw.setSensor(key, values);
+		chipRun?.chip.setSensor(key, values);
+	};
+	if (sensors.length || pirs.length || knobs.some(k => k.light)) {
 		const box = panel(t('环境', 'Surroundings'), false, true);
 		for (const s of sensors) {
-			const values = { temperature: 25, humidity: 50 };
+			const values: Record<string, number> = {};
 			sensorValues.set(s.address, values);
-			const send = () => {
-				current?.hw.setSensor(s.address, values);
-				chipRun?.chip.setSensor(s.address, values);
-				view.reading(s.address);
-			};
-			const nth = sensors.length > 1 ? ` ${sensors.indexOf(s) + 1}` : '';
-			slider(box, s, `${t('温度', 'Temperature')}${nth}`, { min: -10, max: 50, step: 0.5, value: 25, unit: '°C' }, (v) => {
-				values.temperature = v;
-				send();
-			});
-			slider(box, s, `${t('湿度', 'Humidity')}${nth}`, { min: 0, max: 100, value: 50, unit: '%' }, (v) => {
-				values.humidity = v;
-				send();
-			});
+			// 有两个温度的时候要分得清是谁的
+			const clash = sensors.some(o => o !== s && slidersOf(o).some(k => slidersOf(s).some(m => m.name === k.name)));
+			for (const k of slidersOf(s)) {
+				values[k.key] = k.value;
+				const name = clash ? `${k.name}（${s.refs?.[0] ?? nameOf(s)}）` : k.name;
+				const change = (v: number) => {
+					values[k.key] = v;
+					setSensor(s.address, values);
+					view.reading(s.address);
+				};
+				if (k.dial)
+					dial(box, s, name, change);
+				else
+					slider(box, s, name, k, change);
+			}
+			if (s.model === 'mpu6050') {
+				const row = el('div', { class: 'row' });
+				const shake = el('button', {}, t('晃一下', 'Shake'));
+				shake.addEventListener('click', () => setSensor(s.address, { shake: 1 }));
+				link(shake, s);
+				row.append(shake);
+				box.append(row);
+			}
 			view.reading(s.address);
+		}
+		if (pirs.length) {
+			const row = el('div', { class: 'keys' });
+			for (const part of pirs) {
+				const name = t('有人走过', 'Someone walks by');
+				const key = el('button', { class: 'key' }, pirs.length > 1 ? `${name} ${pirs.indexOf(part) + 1}` : name);
+				link(key, part);
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				key.addEventListener('click', () => {
+					clearTimeout(timer);
+					key.classList.add('down');
+					press(part.pin, true);
+					// 模块感应到以后会保持几秒
+					timer = setTimeout(() => {
+						key.classList.remove('down');
+						press(part.pin, false);
+					}, 3000);
+				});
+				row.append(key);
+			}
+			box.append(row);
 		}
 		for (const knob of knobs) {
 			if (knob.light)
@@ -1257,9 +1466,81 @@ void main() {
 		box.append(list);
 	}
 
+	/** 蜂鸣器、震动电机的引脚 → 出声、震 */
+	const feel = new Map<number, (freq: number, level: number) => void>();
+	const servos = new Map<number, (us: number, hz: number) => void>();
+	const relays = new Map<number, (level: number | undefined) => void>();
+	const movers = board.parts.flatMap(p => (p.kind === 'servo' || p.kind === 'relay' ? [p] : []));
+	if (movers.length) {
+		const box = panel(t('会动的', 'Moving parts'), false, true);
+		side.prepend(box);
+		const row = el('div', { class: 'movers' });
+		box.append(row);
+		for (const part of movers) {
+			const card = el('div', { class: `mover ${part.kind}` });
+			const words = el('div');
+			const value = el('b');
+			words.append(el('span', {}, nameOf(part)), value);
+			const art = el('i');
+			art.append(el('i'));
+			card.append(art, words);
+			link(card, part);
+			row.append(card);
+			const say = (text: string, wrong = false) => {
+				value.textContent = text;
+				card.classList.toggle('wrong', wrong);
+				said.set(part.id, text);
+				view.reading(part.id);
+			};
+			if (part.kind === 'servo') {
+				const move = (us: number, hz: number) => {
+					if (!us || !hz)
+						return say(t('没信号', 'No signal'));
+					if (hz < 35 || hz > 350)
+						return say(t(`不动：信号是 ${Math.round(hz)} Hz，要 50 Hz`, `Still: ${Math.round(hz)} Hz, needs 50 Hz`), true);
+					const angle = Math.max(0, Math.min(180, (us - part.min) / (part.max - part.min) * 180));
+					art.style.setProperty('--turn', `${angle - 90}deg`);
+					say(`${Math.round(angle)}°`);
+				};
+				servos.set(part.pin, move);
+				move(0, 0);
+			}
+			else {
+				const turn = (level: number | undefined) => {
+					const on = level !== undefined && (part.low ? level < 0.5 : level > 0.5);
+					card.classList.toggle('on', on);
+					say(on ? t('吸合', 'Closed') : t('断开', 'Open'));
+				};
+				relays.set(part.pin, turn);
+				turn(undefined);
+			}
+		}
+	}
+	const rest = () => {
+		servos.forEach(set => set(0, 0));
+		relays.forEach(set => set(undefined));
+	};
+	const backlight = new Map<string, number>();
+	const frames = new Map<string, TftEvent>();
+	const showTft = (id: string) => {
+		const frame = frames.get(id);
+		if (frame)
+			view.tft(frame, backlight.get(id) ?? 1);
+	};
+	const pinLevel = (pin: number, freq: number, level: number) => {
+		feel.get(pin)?.(freq, level);
+		relays.get(pin)?.(level);
+		view.level(pin, level);
+		for (const s of board.wired?.screens ?? []) {
+			if (s.bl === pin) {
+				backlight.set(s.id, level);
+				showTft(s.id);
+			}
+		}
+	};
+
 	const buzzers = new Set(board.parts.flatMap(p => (p.kind === 'buzzer' ? [p.pin] : [])));
 	const motors = new Set(board.parts.flatMap(p => (p.kind === 'motor' ? [p.pin] : [])));
-	const feel = new Map<number, (freq: number, level: number) => void>();
 	let audio: AudioContext | undefined;
 	let mute = false;
 	const quiet = () => {
@@ -1395,16 +1676,18 @@ void main() {
 			copy.textContent = t('已复制', 'Copied');
 			setTimeout(() => (copy.textContent = t('复制程序', 'Copy sketch')), 1500);
 		});
-		codeBox.append(copy, el('p', { class: 'hint' }, arduino
-			? t('要改程序：复制到 Arduino IDE，板子选 Arduino Uno，改完点「项目 → 导出已编译的二进制文件」，再把 .hex 拖到这个页面上。', 'To change it: paste it into the Arduino IDE, select Arduino Uno, use Sketch → Export Compiled Binary, then drop the .hex on this page.')
-			: t('要改程序：在你平时用的开发环境里改好、编译，再把 .hex、.elf 或 .bin 拖到这个页面上。', 'To change it: edit and build it in your usual toolchain, then drop the .hex, .elf or .bin on this page.')));
+		codeBox.append(copy, el('p', { class: 'hint' }, board.compiled
+			? t('想改哪里跟灵鹊说一声，改完自动编译。自己编好的 .hex、.elf 或 .bin 也能拖上来。', 'Tell Magpie what to change and it is compiled for you. You can also drop your own .hex, .elf or .bin here.')
+			: arduino
+				? t('要改程序：复制到 Arduino IDE，板子选 Arduino Uno，改完点「项目 → 导出已编译的二进制文件」，再把 .hex 拖到这个页面上。', 'To change it: paste it into the Arduino IDE, select Arduino Uno, use Sketch → Export Compiled Binary, then drop the .hex on this page.')
+				: t('要改程序：在你平时用的开发环境里改好、编译，再把 .hex、.elf 或 .bin 拖到这个页面上。', 'To change it: edit and build it in your usual toolchain, then drop the .hex, .elf or .bin on this page.')));
 	}
 	const notes = el('ul', { class: 'notes' });
 	for (const note of board.notes)
 		notes.append(el('li', {}, note));
 	side.append(notes);
 
-	const controls = side.querySelectorAll('.play :is(.slider, .key, .row)').length;
+	const controls = side.querySelectorAll('.play :is(.slider, .key, .row, .turn, .mover)').length;
 	doc.body.classList.add(controls > 3 ? 'rich' : controls ? 'few' : 'bare');
 
 	const setStatus = (text: string, cls: string) => {
@@ -1427,9 +1710,13 @@ void main() {
 		if (event.type === 'neopixel')
 			view.strip(event.pin, event.colors);
 		else if (event.type === 'pin')
-			feel.has(event.pin) ? feel.get(event.pin)!(0, event.value) : view.level(event.pin, event.value);
+			pinLevel(event.pin, 0, event.value);
 		else if (event.type === 'pwm')
-			feel.has(event.pin) ? feel.get(event.pin)!(event.freq, event.duty) : view.level(event.pin, event.duty);
+			pinLevel(event.pin, event.freq, event.duty);
+		else if (event.type === 'servo')
+			servos.get(event.pin)?.(event.us, event.hz);
+		else if (event.type === 'tft')
+			frames.set(event.id, event) && showTft(event.id);
 		else if (event.type === 'oled')
 			view.oled(event);
 		else if (event.type === 'clock')
@@ -1459,8 +1746,11 @@ void main() {
 			return;
 		view.clear();
 		quiet();
+		rest();
+		frames.clear();
+		backlight.clear();
 		write(t('— 开始运行 —', '— started —'), 'muted');
-		const hw = lib.createHardware({ clock: 'real', buttons: buttonPins, i2c: board.i2c, createDevices: lib.createI2cDevices, clockStart: clockStart(), onEvent });
+		const hw = lib.createHardware({ clock: 'real', buttons: buttonPins, i2c: board.i2c, createDevices: lib.createI2cDevices, wired: board.wired, createTft: lib.createTft, adcBase: board.limits?.adcBase, pinTrouble: (pin, use) => lib.pinTrouble(board.limits, pin, use, zh), clockStart: clockStart(), onEvent });
 		for (const [address, values] of sensorValues)
 			hw.setSensor(address, values);
 		for (const [pin, value] of knobValues)
@@ -1509,9 +1799,12 @@ void main() {
 		}
 		view.clear();
 		quiet();
+		rest();
+		frames.clear();
+		backlight.clear();
 		write(t(`— 从头运行固件 ${fileName}（${lib.chip.name} 芯片模拟） —`, `— running ${fileName} from reset (${lib.chip.name} chip simulation) —`), 'muted');
 		const strips = board.parts.flatMap(p => (p.kind === 'ws2812' ? [p.pin] : []));
-		const chip = lib.chip.create(module, image, { buttons: buttonPins, strips, i2c: board.i2c, ...board.clock && { clock: board.clock }, clockStart: clockStart(), onEvent });
+		const chip = lib.chip.create(module, image, { buttons: buttonPins, strips, i2c: board.i2c, ...board.clock && { clock: board.clock }, clockStart: clockStart(), wired: board.wired, kit: { createPinDevices: lib.createPinDevices, createTft: lib.createTft }, onEvent });
 		for (const [address, values] of sensorValues)
 			chip.setSensor(address, values);
 		for (const [pin, value] of knobValues)
@@ -1527,9 +1820,10 @@ void main() {
 			if (run.stopped)
 				return;
 			const now = performance.now();
-			const dt = Math.min(50, now - last);
+			const gap = now - last;
+			const dt = gap > 1000 ? 16 : gap;
 			last = now;
-			simulated += chip.run(dt, 14);
+			simulated += chip.run(dt, gap > 50 ? 30 : 14);
 			wall += dt;
 			if (wall > 1000) {
 				const speed = simulated / wall;

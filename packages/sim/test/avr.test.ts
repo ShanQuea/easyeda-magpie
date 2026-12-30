@@ -2,7 +2,7 @@ import type { SimEvent } from '../src';
 import { readFileSync } from 'node:fs';
 import * as lib from 'avr8js';
 import { describe, expect, it } from 'vitest';
-import { createAvr, createI2cDevices, readAvrFirmware } from '../src';
+import { createAvr, createI2cDevices, createPinDevices, createTft, readAvrFirmware } from '../src';
 
 const demo = new Uint8Array(readFileSync(new URL('./fixtures/uno-demo.hex', import.meta.url)));
 const text = (s: string) => new TextEncoder().encode(s);
@@ -13,6 +13,40 @@ function record(address: number, type: number, data: number[]) {
 }
 
 describe('arduino 固件', () => {
+	it('舵机、超声波、DHT11、人体感应、继电器、彩屏：平时用的库编出来的程序直接能跑', () => {
+		const image = readAvrFirmware(new Uint8Array(readFileSync(new URL('./fixtures/uno-parts.hex', import.meta.url))), 'parts.hex', true);
+		if ('error' in image)
+			throw new Error(image.error);
+		const events: SimEvent[] = [];
+		let out = '';
+		const chip = createAvr(lib, image, {
+			wired: { highs: [5], echoes: [{ trig: 2, echo: 3 }], dhts: [{ pin: 4, model: 'dht11' }], servos: [6], screens: [{ id: 'LCD1', model: 'st7735', width: 128, height: 160, dc: 9, cs: 10, rst: 8, sck: 13, mosi: 11 }] },
+			kit: { createPinDevices, createTft },
+			onEvent: e => void (e.type === 'uart' ? out += e.text : events.push(e)),
+		}, createI2cDevices);
+		chip.setSensor(256 + 3, { distance: 73 });
+		chip.setSensor(256 + 4, { temperature: 27, humidity: 61 });
+		const until = (lines: number) => {
+			for (let i = 0; i < 90 && out.split('\n').length <= lines; i++)
+				chip.run(50, 5000);
+		};
+		until(1);
+		const servo = () => events.filter(e => e.type === 'servo').at(-1) as Extract<SimEvent, { type: 'servo' }>;
+		expect(servo()).toMatchObject({ pin: 6, hz: 50, us: expect.closeTo(544 + 1856 * 30 / 180, -2) });
+		const frame = events.filter(e => e.type === 'tft').at(-1) as Extract<SimEvent, { type: 'tft' }>;
+		expect(frame).toMatchObject({ width: 128, height: 160, on: true });
+		expect([frame.pixels[0], frame.pixels[19], frame.pixels[20], frame.pixels[128 * 10]]).toEqual([0xF800, 0xF800, 0x001F, 0x001F]);
+		chip.press(5, true);
+		until(2);
+		chip.run(60, 5000);
+		const rows = out.trim().split(/\r?\n/).map(line => line.split(' ').map(Number));
+		expect(Math.abs(rows[0]![0]! - 73)).toBeLessThan(1);
+		expect(rows[0]!.slice(1)).toEqual([27, 61, 0]);
+		expect(rows[1]!.slice(1)).toEqual([27, 61, 1]);
+		expect(events).toContainEqual({ type: 'pin', pin: 7, value: 1 });
+		expect(servo().us).toBeGreaterThan(1750);
+	}, 60_000);
+
 	it('读 .hex；不对的说清楚为什么', () => {
 		expect(readAvrFirmware(demo, 'demo.hex', true)).toMatchObject({ chip: 'atmega328p', format: 'hex' });
 		expect(readAvrFirmware(text('hello'), 'x.uf2', true)).toEqual({ error: expect.stringContaining('不是给 Arduino') });

@@ -2,7 +2,7 @@ type SimEvent = import('./engine').SimEvent;
 type Device = import('./i2c-devices').I2cDevice;
 
 export interface FirmwareImage {
-	chip: 'rp2040' | 'atmega328p' | 'stm32g030' | 'ch32v003';
+	chip: 'rp2040' | 'atmega328p' | import('./mcu32-chips').Mcu32;
 	format: 'uf2' | 'hex' | 'elf' | 'bin';
 	blocks: Array<{ address: number; data: Uint8Array }>;
 	/** 一共多少字节 */
@@ -123,6 +123,8 @@ export interface ChipConfig {
 	i2c?: Array<{ address: number; model: string; sda?: number; scl?: number }>;
 	/** 上电时时钟芯片走到哪了 */
 	clockStart?: import('./i2c-devices').ClockStart;
+	wired?: import('./pin-devices').Wired;
+	kit?: { createPinDevices: typeof import('./pin-devices').createPinDevices; createTft: typeof import('./tft').createTft };
 	onEvent?: (event: SimEvent) => void;
 }
 
@@ -132,7 +134,7 @@ export interface Chip {
 	now: () => number;
 	press: (pin: number, down: boolean) => void;
 	setAdc: (pin: number, value: number) => void;
-	setSensor: (address: number, values: { temperature?: number; humidity?: number; time?: number; skip?: number }) => void;
+	setSensor: (key: number, values: import('./engine').SensorValues) => void;
 	/** 往 USB 虚拟串口和串口 0 送字 */
 	send: (text: string) => void;
 	/** 执行了多少条指令（测速用） */
@@ -242,11 +244,28 @@ export function createRp2040(lib: any, bootrom: string, image: FirmwareImage, co
 	};
 	const GAP = 200000;
 	const gpios: any[] = mcu.gpio;
+	const highs = new Set(config.wired?.highs ?? []);
+	const gear = config.kit?.createPinDevices(config.wired, {
+		us: () => exactNanos() / 1000,
+		at: (us, run) => clock.createAlarm(run).schedule(Math.max(0, us * 1000)),
+		drive: (pin, high) => gpios[pin]?.setInputValue(high),
+	}, emit, config.kit.createTft);
+	for (const { pin } of config.wired?.dhts ?? [])
+		gpios[pin]?.setInputValue(true);
+	for (const spi of mcu.spi as any[]) {
+		spi.onTransmit = (value: number) => {
+			if (spi.dataBits > 8)
+				gear?.spi((value >> 8) & 255);
+			gear?.spi(value & 255);
+			spi.completeTransmit(0);
+		};
+	}
 	gpios.forEach((gpio, pin) => {
 		if (buttons.has(pin))
-			gpio.setInputValue(true);
+			gpio.setInputValue(!highs.has(pin));
 		gpio.addListener((state: number) => {
-			if (state !== 0 && state !== 1)
+			gear?.edge(pin, state === 0 ? 'low' : state === 1 ? 'high' : 'free');
+			if ((state !== 0 && state !== 1) || gear?.owns(pin))
 				return;
 			const value = state;
 			if (strips.has(pin)) {
@@ -316,6 +335,7 @@ export function createRp2040(lib: any, bootrom: string, image: FirmwareImage, co
 		}
 		for (const device of devices.values())
 			device.flush();
+		gear?.flush();
 		sliceStart = clock.nanos;
 	};
 
@@ -450,6 +470,34 @@ export function createRp2040(lib: any, bootrom: string, image: FirmwareImage, co
 		uart.onByte = (value: number) => say(new Uint8Array([value]), id);
 	});
 	const cdc = new lib.USBCDC(mcu.usbCtrl);
+	const SOF = 1 << 17;
+	const port = mcu.usbCtrl;
+	let framing = false;
+	const frame = clock.createAlarm(() => {
+		framing = !!(port.intEnable & SOF);
+		if (!framing)
+			return;
+		port.sofFrameNumber = (port.sofFrameNumber + 1) & 0x7FF;
+		port.intRaw |= SOF;
+		port.checkInterrupts();
+		frame.schedule(1e6);
+	});
+	const [readUsb, writeUsb] = [port.readUint32.bind(port), port.writeUint32.bind(port)];
+	port.readUint32 = (offset: number) => {
+		// 读一次帧号，中断就清掉
+		if (offset === 0x48 && port.intRaw & SOF) {
+			port.intRaw &= ~SOF;
+			port.checkInterrupts();
+		}
+		return readUsb(offset);
+	};
+	port.writeUint32 = (offset: number, value: number) => {
+		writeUsb(offset, value);
+		if (offset === 0x90 && port.intEnable & SOF && !framing) {
+			framing = true;
+			frame.schedule(1e6);
+		}
+	};
 	let usb = false;
 	cdc.onDeviceConnected = () => {
 		usb = true;
@@ -501,13 +549,16 @@ export function createRp2040(lib: any, bootrom: string, image: FirmwareImage, co
 				pressed.add(pin);
 			else
 				pressed.delete(pin);
-			gpios[pin]?.setInputValue(!down);
+			gpios[pin]?.setInputValue(highs.has(pin) ? down : !down);
 		},
 		setAdc: (pin, value) => {
 			if (pin >= 26 && pin <= 29)
 				mcu.adc.channelValues[pin - 26] = Math.max(0, Math.min(4095, Math.round(value / 16)));
 		},
-		setSensor: (address, values) => devices.get(address)?.set(values as Record<string, number>),
+		setSensor: (key, values) => {
+			devices.get(key)?.set(values);
+			gear?.set(key, values);
+		},
 		send: (text) => {
 			for (const byte of new TextEncoder().encode(text)) {
 				if (usb)

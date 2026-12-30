@@ -18,6 +18,7 @@
 		"@micropython/micropython-webassembly-pyscript": "1.29.0-6",
 		"avr8js": "0.21.1",
 		"esbuild": "^0.25.0",
+		"esptool-js": "0.8.1",
 		"qrcode-generator": "2.0.4",
 		"rp2040js": "1.4.3"
 	}
