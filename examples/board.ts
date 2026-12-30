@@ -31,6 +31,8 @@ const spent = () => Math.round((Date.now() - start) / 1000);
 let shown = 0;
 /** 等这一轮做完。它要是问，就说你来定 */
 async function finish(): Promise<void> {
+	// 话刚递过去，等它动起来
+	await new Promise(r => setTimeout(r, 1000));
 	while (studio.brain.busy && Date.now() - start < LIMIT) {
 		await new Promise(r => setTimeout(r, 500));
 		const { items, prompt } = studio.state().chat;
