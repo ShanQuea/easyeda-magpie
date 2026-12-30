@@ -46,6 +46,7 @@ export interface BoardView {
 	parts: ViewPart[];
 	tracks: Array<[number, number, number, number, number, number]>;
 	vias: Array<[number, number, number]>;
+	words?: Array<[string, number, number, number, number]>;
 	photo?: string;
 }
 

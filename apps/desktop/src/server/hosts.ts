@@ -29,7 +29,7 @@ export async function lcedaPath(config: UserConfig): Promise<string | undefined>
 }
 
 export function edaOpener(executable: () => Promise<string | undefined>): Opener {
-	const attempt: Opener = async (project, { fresh, board }) => {
+	const attempt = async (project: string, { fresh, board }: Parameters<Opener>[1], waits?: number[]): ReturnType<Opener> => {
 		const lceda = await executable();
 		if (!lceda)
 			throw new Error('找不到嘉立创EDA 命令行 / EasyEDA Pro CLI not found');
@@ -45,10 +45,10 @@ export function edaOpener(executable: () => Promise<string | undefined>): Opener
 					if (!list.length)
 						throw new Error('The project did not finish opening');
 					return list;
-				});
+				}, undefined, waits);
 				name = all[0]!.pcb ?? all[0]!.board;
 			}
-			const opened = await openWhenReady(() => host.openBoard(name));
+			const opened = await openWhenReady(() => host.openBoard(name), undefined, waits);
 			const label = opened.pcb ?? opened.board;
 			return { host, board: label, sheets: () => host.sheets(label), watch: on => void (host.onSheets = on), save: async () => void await host.save(label), close: () => host.close() };
 		}
@@ -57,9 +57,10 @@ export function edaOpener(executable: () => Promise<string | undefined>): Opener
 			throw error;
 		}
 	};
-	return (project, options) => attempt(project, options).catch((error) => {
-		const { code } = error as { code?: string };
-		if (code === 'ENOENT' || (!options.fresh && code !== 'REQUEST_TIMEOUT'))
+	return (project, options) => attempt(project, options, [5_000]).catch((error) => {
+		const { code, message } = error as { code?: string; message?: string };
+		const stuck = code === 'REQUEST_TIMEOUT' || /did not finish opening/.test(message ?? '');
+		if (code === 'ENOENT' || (!options.fresh && !stuck))
 			throw error;
 		return attempt(project, options);
 	});

@@ -101,7 +101,10 @@ export class Brain {
 			p.resolve(value);
 	}
 
+	wrote = false;
+
 	async turn(turn: Turn): Promise<{ wrote: boolean; end: string }> {
+		this.wrote = false;
 		const config = readUserConfig();
 		const designer = chooseDesigner(process.env, {}, config, this.session);
 		const net = await loadNetwork(config.proxy, undefined, nodeDeps().run);
@@ -114,7 +117,6 @@ export class Brain {
 		this.controller = new AbortController();
 		const { signal } = this.controller;
 		this.store.ctx.contextWindow = designer.contextWindow;
-		let wrote = false;
 		turn.history.push({ role: 'user', content: [{ type: 'text', text: `${turn.situation}\n\n${turn.text}` }] });
 		this.store.startRun();
 		try {
@@ -140,11 +142,11 @@ export class Brain {
 					if (event.type === 'tool')
 						this.tool = event.name;
 					if (event.type === 'tool_result' && !event.isError && writes.has(event.name))
-						wrote = true;
+						this.wrote = true;
 					this.store.event(event);
 				},
 			});
-			return { wrote, end };
+			return { wrote: this.wrote, end };
 		}
 		finally {
 			this.tool = undefined;

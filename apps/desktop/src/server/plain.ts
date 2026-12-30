@@ -126,16 +126,18 @@ export function drcProblem(name: string, count: number, samples: string[]): Prob
 
 /** 出错时给用户看的一句话 */
 export function plainError(error: unknown): { title: string; detail: string } {
-	const detail = error instanceof Error ? error.message : String(error);
+	const said = error instanceof Error ? error.message : String(error);
+	const status = (error as { status?: unknown } | undefined)?.status;
+	const detail = typeof status === 'number' && status >= 400 && !said.includes(String(status)) ? `HTTP ${status}: ${said}` : said;
 	const known: Array<[RegExp, string]> = [
 		[/找不到嘉立创|CLI not found|ENOENT/i, '没找到嘉立创EDA 专业版，装好以后再试'],
 		[/没有按时|in time|REQUEST_TIMEOUT/i, '嘉立创EDA 反应太慢，等一会儿再试一次'],
 		[/no room for/i, '板子太小，零件放不下：把尺寸调大一点，或者少放几颗灯'],
 		[/stock|缺货/i, '有零件没货，这次先停了。再做一次，问你的时候选「继续用这个型号」就照画'],
 		[/fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|network/i, '网络不通，检查一下网络或代理'],
-		[/401|invalid.*key|unauthorized|authentication/i, 'AI 的密钥不对，到设置里重新填'],
-		[/402|insufficient|quota|balance|余额/i, 'AI 账户余额不够了：充值，或者到左下角「AI」换一家，再说「接着画」'],
-		[/429|rate limit/i, 'AI 那边太忙，等一分钟再试'],
+		[/HTTP 401|invalid.{0,20}api.?key|unauthorized|authentication/i, 'AI 的密钥不对，到设置里重新填'],
+		[/HTTP 402|insufficient|quota|balance|余额/i, 'AI 账户余额不够了：充值，或者到左下角「AI」换一家，再说「接着画」'],
+		[/HTTP 429|rate limit/i, 'AI 那边太忙，等一分钟再试'],
 		[/HTTP 5\d\d|service is busy|overloaded/i, 'AI 那家的服务暂时用不了，过会儿再试，或者换一家'],
 		[/stopped/i, '已经停下'],
 	];

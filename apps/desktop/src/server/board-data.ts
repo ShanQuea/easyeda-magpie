@@ -1,3 +1,4 @@
+import type { Workspace } from '@jlc-magpie/agent';
 import type { Snapshot } from '@jlc-magpie/model';
 import type { BoardView, ViewPart } from '../shared/types';
 import { builtinLibrary } from '@jlc-magpie/bricks';
@@ -23,6 +24,11 @@ function guessBricks(snapshot: Snapshot): PartBricks {
 			out.set(c.ref, hits[0]!);
 	}
 	return out;
+}
+
+export function wordsOn(made: Workspace['made']): BoardView['words'] {
+	const spec = made?.spec as { title?: string; author?: string } | undefined;
+	return ([[spec?.title, made?.layout.title], [spec?.author, made?.layout.small]] as const).flatMap(([text, at]) => (text && at ? [[text, r2(at.x), r2(at.y), r2(at.width), r2(at.height)]] : []));
 }
 
 export function boardView(snapshot: Snapshot, bricks?: PartBricks): BoardView {

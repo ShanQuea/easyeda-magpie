@@ -326,6 +326,7 @@ ul.how { list-style: disc; } ol.how { list-style: decimal; }
 .flat :is(.front, .back, .inner) path { fill: none; stroke-linecap: round; }
 .flat .front path { stroke: #d9694f; } .flat .back path { stroke: #4c8fe0; } .flat .inner path { stroke: #7fd1a8; }
 .flat .vias circle { fill: #c9a750; }
+.flat .words text { fill: #f2efe4; font-weight: 700; text-anchor: middle; pointer-events: none; }
 .part { cursor: pointer; outline: none; }
 .part .body { fill: #0a1512b0; stroke: #cfd8d2; stroke-width: .12; }
 .part .pad { fill: #d8b862; }

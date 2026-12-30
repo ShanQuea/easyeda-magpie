@@ -45,7 +45,11 @@ export function flat(board: BoardView, onPick: (part: ViewPart | undefined) => v
 		parts.append(g);
 	}
 	const marks = s('g', { class: 'marks' });
-	svg.append(back, inner, front, vias, parts, marks);
+	const words = s('g', { class: 'words' }, ...(board.words ?? []).map(([text, x, y, w, high]) => {
+		const size = Math.min(high, w / Math.max(1, [...text].reduce((n, c) => n + (c > '\u2E80' ? 1 : 0.6), 0)));
+		return s('text', { x, 'y': Y(y) + size * 0.36, 'font-size': size }, text);
+	}));
+	svg.append(back, inner, front, vias, words, parts, marks);
 
 	let drag: { x: number; y: number } | undefined;
 	const scale = () => Math.max(view.w / svg.clientWidth, view.h / svg.clientHeight);

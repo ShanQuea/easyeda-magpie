@@ -35,6 +35,9 @@ export interface WorkRecord {
 	kept?: string[];
 	check?: CheckInfo;
 	order?: OrderInfo;
+	undos?: number[];
+	/** 刚撤销过，下一句话要告诉 AI */
+	undone?: boolean;
 	/** 从列表里拿掉了（工程文件还在） */
 	hidden?: boolean;
 	chat: Array<{ kind: 'user' | 'assistant'; text: string }>;

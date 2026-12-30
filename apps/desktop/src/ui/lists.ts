@@ -117,7 +117,7 @@ export function bricksPage(): Page {
 		};
 		return [
 			h('h1', {}, '新建积木'),
-			h('p', { class: 'lead' }, '积木是一小段能反复用的电路。做好一块，以后说想做什么，灵鹊会自己拿来拼。'),
+			h('p', { class: 'lead' }, '难画的电路，啃一次就够。引脚、阻值、手册里的坑提前对好，存成积木，以后灵鹊直接拿来拼：不用从头画，老错误也不会再犯。'),
 			h('h2', {}, '说一句，让灵鹊做'),
 			h('form', { class: 'stack', onsubmit: send(said, () => ({ text: said.value })) }, said, h('button', { class: 'main' }, '开始做')),
 			h('p', { class: 'soft' }, state.env.ai ? '它会找零件、查手册、对引脚，做好放进「我的」。' : '这一步要先在左下角「AI」里接上自己的模型。'),

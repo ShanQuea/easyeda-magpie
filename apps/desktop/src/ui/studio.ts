@@ -443,7 +443,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 			l.where === 'sheet' && l.total > 1 && h('div', { class: 'bar' }, h('i', { style: `width: ${100 * l.done / l.total}%` })),
 		];
 	});
-	const drawFlat = live(flatBox, () => work().board && [work().board!.size, work().board!.parts, work().board!.tracks.length], () => {
+	const drawFlat = live(flatBox, () => work().board && [work().board!.size, work().board!.parts, work().board!.words, work().board!.tracks.length, Math.round(work().board!.tracks.reduce((n, t) => n + t[0] * 3 + t[3] + t[4], 0))], () => {
 		const b = work().board;
 		if (!b)
 			return [];

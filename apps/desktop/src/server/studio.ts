@@ -2,19 +2,20 @@ import type { DesignHost, DrcResult, GiftStage, Tool, ToolContext } from '@jlc-m
 import type { AppState, CheckInfo, GiftChoice, OrderInfo, PlayInfo, Problem, StageInfo, Step, WorkState } from '../shared/types';
 import type { OpenBoard, Opener } from './hosts';
 import type { WorkRecord } from './works';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { adjustBoard, brickRefs, buildGift, makeBoard, restoreBrickRefs, runManufacturingCheck, tools, userSupplied, WithImages, Workspace } from '@jlc-magpie/agent';
 import { BOARD_COLORS, builtinLibrary, GIFT_EFFECTS, giftDesign, giftProgram, giftTemplate, PRESET_SHAPES } from '@jlc-magpie/bricks';
 import { defaultCatalog } from '@jlc-magpie/catalog';
-import { checkpointDir, createCheckpoint, listCheckpoints, restoreCheckpoint } from '@jlc-magpie/cli/src/checkpoints';
+import { checkpointDir, createCheckpoint, KEEP_CHECKPOINTS, listCheckpoints, restoreCheckpoint } from '@jlc-magpie/cli/src/checkpoints';
 import { createProject } from '@jlc-magpie/cli/src/eda/new-project';
 import { acquire, lockDeps, lockKeys, release } from '@jlc-magpie/cli/src/locks';
 import { stripImages } from '@jlc-magpie/cli/src/sessions';
 import { VERSION } from '@jlc-magpie/core';
+import { renewSimPage } from '@jlc-magpie/sim';
 import { qrSvg, sharePage } from '@jlc-magpie/sim/node';
 import { STEPS } from '../shared/types';
-import { boardView } from './board-data';
+import { boardView, wordsOn } from './board-data';
 import { aiName, Brain, chatState } from './brain';
 import { offlineHost, switchHost } from './hosts';
 import { drcProblem, plainError, problemOf } from './plain';
@@ -70,6 +71,8 @@ const MAKEABLE = '工厂做得出来';
 
 const bodyKey = (g: GiftChoice) => JSON.stringify([g.shape, g.image, g.width, g.height, g.leds, g.sound, g.text]);
 
+const builtFile = (id: string, n: number) => join(checkpointDir(id), String(n), 'built.json');
+
 export class Studio {
 	readonly shelf: WorkShelf;
 	readonly brain: Brain;
@@ -84,6 +87,8 @@ export class Studio {
 	private live?: WorkState['live'];
 	private draft?: string;
 	private waking?: { stopped?: boolean };
+	/** 话说完了，还在存盘、重新读板子 */
+	private settling?: Promise<void>;
 	private share?: WorkState['share'];
 	private abort?: AbortController;
 	private idle?: ReturnType<typeof setTimeout>;
@@ -151,7 +156,7 @@ export class Studio {
 		return {
 			env: this.env,
 			works: this.shelf.list(),
-			chat: { ...chatState(this.brain.store.get(), this.brain.auto), ...this.waking && { busy: true, doing: '打开工程' } },
+			chat: { ...chatState(this.brain.store.get(), this.brain.auto), ...this.waking && { busy: true, doing: '打开工程' }, ...this.settling && { busy: true, doing: '存好' } },
 			...w && {
 				work: {
 					id: w.id,
@@ -176,7 +181,7 @@ export class Studio {
 					...w.order && { order: w.order },
 					...this.share && { share: this.share },
 					stale: !!w.gift && !!w.builtFrom && w.builtFrom !== bodyKey(w.gift),
-					canUndo: this.past.length > 0,
+					canUndo: this.past.length > 0 || (this.backTo(w) !== undefined && !this.working && !this.brain.busy && !this.settling),
 				},
 			},
 		};
@@ -243,7 +248,8 @@ export class Studio {
 		if (!file)
 			return undefined;
 		const [id, name] = file.split('/');
-		return this.shelf.readPage(id!, name!);
+		const html = this.shelf.readPage(id!, name!);
+		return html && renewSimPage(html);
 	}
 
 	private need(): WorkRecord {
@@ -451,15 +457,26 @@ export class Studio {
 	}
 
 	async undo(): Promise<void> {
+		await this.settling;
 		const last = this.past.pop();
 		const w = this.need();
-		if (!last)
+		if (!last) {
+			const n = this.backTo(w);
+			if (n !== undefined && await this.restore(n))
+				w.undos = w.undos?.filter(x => x < n);
+			this.persist();
+			this.changed();
 			return;
+		}
 		w.gift = last;
 		w.name = this.giftName(last);
 		this.persist();
 		this.changed();
 		await this.render();
+	}
+
+	private backTo(w: WorkRecord): number | undefined {
+		return w.project ? [...w.undos ?? []].reverse().find(n => existsSync(join(checkpointDir(w.id), String(n)))) : undefined;
 	}
 
 	setPicture(name: string, data: string): Promise<void> {
@@ -588,13 +605,16 @@ export class Studio {
 			throw error;
 		}
 		this.workspace.forgetBoard();
-		if (w.built && !fresh && !brickRefs(this.workspace).size) {
-			restoreBrickRefs(this.workspace, structuredClone(w.built.refs));
-			this.workspace.prints = [...w.built.prints];
-			this.workspace.brickPins = { ...w.built.pins };
-			this.workspace.made = structuredClone(w.built.made);
-		}
+		if (w.built && !fresh && !brickRefs(this.workspace).size)
+			this.adoptBuilt(w.built);
 		return this.session;
+	}
+
+	private adoptBuilt(built: NonNullable<WorkRecord['built']>): void {
+		restoreBrickRefs(this.workspace, structuredClone(built.refs));
+		this.workspace.prints = [...built.prints];
+		this.workspace.brickPins = { ...built.pins };
+		this.workspace.made = structuredClone(built.made);
 	}
 
 	private keepBuilt(instances: unknown): void {
@@ -625,7 +645,7 @@ export class Studio {
 			const brick = design?.instances.find(i => i.id === id)?.brick;
 			return brick ? parts.map(p => [p.ref, { brick, key: p.key }] as const) : [];
 		}));
-		w.board = boardView(this.workspace.snapshot!, bricks);
+		w.board = { ...boardView(this.workspace.snapshot!, bricks), words: wordsOn(this.workspace.made) };
 		await this.readSheets();
 	}
 
@@ -916,7 +936,7 @@ export class Studio {
 		const html = w.play && this.shelf.readPage(w.id, w.play.file);
 		if (!html)
 			throw new Error('还没有能玩的样子');
-		await this.shareHtml(html);
+		await this.shareHtml(renewSimPage(html));
 	}
 
 	hideShare(): void {
@@ -933,6 +953,7 @@ export class Studio {
 		const words = text.trim();
 		if (!words)
 			return;
+		await this.settling;
 		const w = this.need();
 		this.syncKept(w);
 		const { store } = this.brain;
@@ -958,7 +979,11 @@ export class Studio {
 					return;
 				saved = true;
 				await this.session.save();
-				createCheckpoint(w.project, checkpointDir(w.id), { at: Date.now(), label: words.slice(0, 40), board: this.session.board });
+				const { n } = createCheckpoint(w.project, checkpointDir(w.id), { at: Date.now(), label: words.slice(0, 40), board: this.session.board });
+				if (w.built)
+					writeFileSync(builtFile(w.id, n), JSON.stringify(w.built));
+				if (w.board?.tracks.length)
+					w.undos = [...w.undos ?? [], n].slice(-KEEP_CHECKPOINTS);
 			});
 			if (w.project && !w.gift) {
 				const waking: { stopped?: boolean } = {};
@@ -986,8 +1011,7 @@ export class Studio {
 				this.captured = undefined;
 			}
 			if (this.session && (wrote || !w.board)) {
-				await this.session.save();
-				await this.readBoard();
+				await this.settle(this.session);
 				w.check = undefined;
 				w.order = undefined;
 				w.reached = 'check';
@@ -996,7 +1020,13 @@ export class Studio {
 			}
 		}
 		catch (error) {
+			console.error(error instanceof Error ? error.message : error);
 			const said = plainError(error);
+			if (this.session && this.brain.wrote) {
+				await this.settle(this.session).catch(() => {});
+				w.check = undefined;
+				w.order = undefined;
+			}
 			store.note(said.title === '这一步没做成' ? `出错了：${said.detail.slice(0, 200)}` : said.title, 'error');
 		}
 		finally {
@@ -1004,9 +1034,22 @@ export class Studio {
 			this.oneStep = undefined;
 			this.live = undefined;
 			this.draft = undefined;
+			w.undone = undefined;
 			w.history = stripImages(w.history);
 			this.persist();
 			this.changed();
+		}
+	}
+
+	private async settle(session: Session): Promise<void> {
+		const work = session.save().then(() => this.readBoard());
+		this.settling = work.catch(() => {});
+		this.changed();
+		try {
+			await work;
+		}
+		finally {
+			this.settling = undefined;
 		}
 	}
 
@@ -1035,6 +1078,7 @@ export class Studio {
 			w.play?.real ? '真板子已经画好。' : w.project ? '有板子工程。' : '还没画真板子，右边是示意图。',
 			this.env.eda === 'missing' ? '这台电脑没装嘉立创EDA 专业版：能挑积木、能试玩，画不了板。' : '',
 			this.author && !w.noStamp && w.project ? `作者想把名字印在板子上：「${this.author}」。画板子、连好线以后，用 add_silkscreen_image 在没有零件和焊盘的空地方印一行「${this.author}」，已经印过就不用再印。` : '',
+			w.undone ? '用户刚点了撤销：板子已经退回到上一次改动之前，前面说改好的都不算数了，动手前先重新读一遍。' : '',
 			w.check ? `上次检查：必须改的 ${w.check.problems.filter(p => p.level === 'stop').length} 处。` : '',
 		].filter(Boolean).join('\n');
 	}
@@ -1220,6 +1264,13 @@ export class Studio {
 			await this.closeBoard();
 			createCheckpoint(project, checkpointDir(w.id), { at: Date.now(), label: '撤回之前', board: '' });
 			restoreCheckpoint(project, checkpointDir(w.id), n);
+			const file = builtFile(w.id, n);
+			if (existsSync(file)) {
+				const built = JSON.parse(readFileSync(file, 'utf8')) as NonNullable<WorkRecord['built']>;
+				w.built = built;
+				this.adoptBuilt(built);
+			}
+			w.undone = true;
 			await this.openBoard();
 			await this.readBoard();
 			w.check = undefined;
