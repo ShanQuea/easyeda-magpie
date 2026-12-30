@@ -8,7 +8,7 @@ import { autoLceda } from '@jlc-magpie/cli/src/detect';
 import { CliHost, readImageFile } from '@jlc-magpie/cli/src/eda/cli-host';
 import { openWhenReady } from '@jlc-magpie/cli/src/eda/open-ready';
 import { buildRuntime } from '@jlc-magpie/cli/src/eda/runtime';
-import { compileArduino, playTest, simRuntime } from '@jlc-magpie/cli/src/eda/sim-page';
+import { burn, burners, compileProgram, installBuildTools, playTest, simRuntime } from '@jlc-magpie/cli/src/eda/sim-page';
 import { cachePins } from './pin-cache';
 
 export interface OpenBoard {
@@ -78,7 +78,10 @@ export function offlineHost(): DesignHost {
 		locate: async () => false,
 		confirm: async () => false,
 		simRuntime,
-		compileArduino,
+		compileProgram,
+		installBuildTools,
+		burners,
+		burn,
 		playTest,
 		readImage: async (path?: string) => {
 			if (!path)
@@ -90,7 +93,7 @@ export function offlineHost(): DesignHost {
 		brickProofs: (id: string) => readProofs(id),
 		saveProof,
 		community: anyCommunity,
-		supports: (method: string) => ['community', 'userBricks', 'saveBrick', 'brickProofs', 'saveProof', 'simRuntime', 'compileArduino', 'playTest', 'readImage', 'showSimulation', 'sharePage', 'confirm', 'ask'].includes(method),
+		supports: (method: string) => ['community', 'userBricks', 'saveBrick', 'brickProofs', 'saveProof', 'simRuntime', 'compileProgram', 'installBuildTools', 'burners', 'burn', 'playTest', 'readImage', 'showSimulation', 'sharePage', 'confirm', 'ask'].includes(method),
 	} as unknown as DesignHost;
 }
 

@@ -95,6 +95,6 @@ export function understand(text: string): Understood | undefined {
 export function shortName(text: string): string {
 	const words = text.trim();
 	const printed = /(?:[印写刻叫]|名字是?)[着上个做]*\s*[「『“"]([^」』”"]{1,14})[」』”"]/.exec(words)?.[1];
-	const thing = words.split(/[，。；：！？,;:!?\n]/)[0]!.replace(/^(?:请|麻烦)?你?(?:[帮给替]我)?(?:想要|[要做画来]|设计)?(?:一?[个块张盏台只款])?/, '').trim();
+	const thing = words.split(/[，。；：！？,;:!?\n]/)[0]!.replace(/^(?:请|麻烦)?你?(?:[帮给替]我)?(?:[用拿]\s*[\w-]+(?:\s+[\w-]+)*\s*来?(?=[想要做画设]))?(?:想要|[要做画来]|设计)?(?:一?[个块张盏台只款])?/, '').trim();
 	return printed ?? ([...thing].slice(0, 14).join('') || [...words].slice(0, 14).join(''));
 }

@@ -23,6 +23,7 @@ export interface PlayInfo {
 	url: string;
 	title: string;
 	real: boolean;
+	needs?: string;
 	sample?: boolean;
 	made: number;
 }
@@ -95,7 +96,7 @@ export type ChatItem
 		| { id: number; kind: 'step'; text: string; ok: boolean; detail?: string };
 
 export type PromptInfo
-	= | { id: number; kind: 'confirm'; title: string; lines: string[]; sensitive: boolean }
+	= | { id: number; kind: 'confirm'; title: string; lines: string[]; sensitive: boolean; yes?: string; no?: string }
 		| { id: number; kind: 'choose'; title: string; options: Array<{ value: string; label: string; hint?: string }> }
 		| { id: number; kind: 'question'; title: string };
 
@@ -160,9 +161,36 @@ export interface WorkState {
 	check?: CheckInfo;
 	order?: OrderInfo;
 	share?: ShareInfo;
+	/** 正在往真板子里烧程序 */
+	burn?: BurnState;
 	/** 礼物改过、还没更新到真板子 */
 	stale?: boolean;
 	canUndo?: boolean;
+}
+
+/** 烧进板子的窗口开着时看到的 */
+export interface BurnLook {
+	chip: string;
+	found: Array<{ label: string; lines: string[] }>;
+	/** 一个都没有时该插什么 */
+	hint: string;
+	/** 还要先装编译工具，MB */
+	install?: { label: string; download: number; disk: number };
+}
+
+export interface BuildTools {
+	list: Array<{ core: string; label: string; ready: boolean; own: boolean; download: number; disk: number }>;
+	/** 正在装或卸哪一家 */
+	installing?: { core: string; what: string };
+	failed?: string;
+}
+
+export interface BurnState {
+	what: string;
+	/** 0 到 1 */
+	part?: number;
+	done?: { said: string; notes: string[] };
+	failed?: string;
 }
 
 export interface WorkSummary {

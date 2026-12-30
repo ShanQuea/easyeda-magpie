@@ -312,6 +312,12 @@ ul.how { list-style: disc; } ol.how { list-style: decimal; }
 .canvas { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .pane { position: absolute; inset: 0; }
 .pane iframe { width: 100%; height: 100%; border: 0; display: block; background: var(--stage); }
+.needbar { position: absolute; left: 50%; bottom: 1.2rem; transform: translateX(-50%); width: min(42rem, calc(100% - 2rem)); display: flex; gap: .8rem 1.2rem; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: .9rem 1.1rem; border-radius: 14px; background: var(--raise); color: var(--text); box-shadow: var(--float); }
+.needbar[hidden] { display: none; }
+.needbar p { flex: 1 1 14rem; display: grid; gap: .15rem; }
+.needbar small, .extensions small { color: var(--soft); }
+.extensions .line { width: 100%; justify-content: space-between; }
+.extensions p { display: grid; }
 .badge { position: absolute; top: .4rem; left: 1.7rem; font-size: .88rem; color: var(--soft); pointer-events: none; }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--soft); padding: 2rem; text-align: center; }
 .sheets { background: #fff; }
@@ -438,6 +444,9 @@ p.column { padding-top: 0; max-width: 52rem; }
 .sheet :is(input:is([type=text], [type=password], [type=search], [type=url]), select, button.soft, .list button) { background-color: color-mix(in srgb, var(--text) 8%, transparent); }
 .sheet header { display: flex; justify-content: space-between; align-items: center; }
 .sheet h3 { margin-top: .7rem; }
+.burn { display: grid; gap: .8rem; }
+.burn ul { margin: 0; padding-left: 1.2rem; list-style: disc; display: grid; gap: .25rem; }
+.burn pre { max-height: 12rem; overflow: auto; margin: 0; padding: .7rem .9rem; border-radius: 10px; background: var(--fill2); font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sheet p { overflow-wrap: anywhere; }
 .grid { display: grid; gap: .6rem; }
 .grid label { display: grid; grid-template-columns: 6rem minmax(0, 1fr); align-items: center; }

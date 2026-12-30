@@ -66,7 +66,7 @@ export class Brain {
 		this.prompts = tuiPrompts(this.store, { yes: false, currentTool: () => this.tool, bypass: () => this.auto });
 	}
 
-	confirm: DesignHost['confirm'] = async (lines, options) => this.auto || this.prompts.confirm(lines, options);
+	confirm: DesignHost['confirm'] = async (lines, options) => (this.auto && !options?.always) || this.prompts.confirm(lines, options);
 	ask: NonNullable<DesignHost['ask']> = (text, options) => this.prompts.ask(text, options);
 
 	get busy(): boolean {
@@ -174,7 +174,7 @@ function promptInfo(p: TuiState['prompt']): PromptInfo | undefined {
 	if (!p)
 		return undefined;
 	if (p.kind === 'permission')
-		return { id: p.id, kind: 'confirm', title: p.sensitive ? '这一步要你点头' : `要${p.tool ? doing(p.tool) : '改板子'}，可以吗？`, lines: p.lines, sensitive: p.sensitive };
+		return { id: p.id, kind: 'confirm', title: p.words?.title ?? (p.sensitive ? '这一步要你点头' : `要${p.tool ? doing(p.tool) : '改板子'}，可以吗？`), lines: p.lines, sensitive: p.sensitive, ...p.words?.yes && { yes: p.words.yes }, ...p.words?.no && { no: p.words.no } };
 	if (p.kind === 'select')
 		return { id: p.id, kind: 'choose', title: p.title, options: p.items.map(i => ({ value: i.value, label: i.label, ...i.hint && { hint: i.hint } })) };
 	return { id: p.id, kind: 'question', title: p.prompt };

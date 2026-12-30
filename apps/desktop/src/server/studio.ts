@@ -17,6 +17,7 @@ import { qrSvg, sharePage } from '@jlc-magpie/sim/node';
 import { STEPS } from '../shared/types';
 import { boardView, wordsOn } from './board-data';
 import { aiName, Brain, chatState } from './brain';
+import { Burning, needsBuild, ToolShed } from './burn';
 import { offlineHost, switchHost } from './hosts';
 import { drcProblem, plainError, problemOf } from './plain';
 import { giftSample } from './samples';
@@ -37,7 +38,7 @@ const STAGE_TITLES: Record<string, string> = {
 	photo: '拍出真实的样子',
 };
 export function firmwareSoFar(json: string): string | undefined {
-	const raw = /"firmware"\s*:\s*"((?:[^"\\]|\\.)*)/s.exec(json)?.[1]?.replace(/\\u[\da-f]{0,3}$/i, '');
+	const raw = /"(?:firmware|program|sketch|code)"\s*:\s*"((?:[^"\\]|\\.)*)/s.exec(json)?.[1]?.replace(/\\u[\da-f]{0,3}$/i, '');
 	if (!raw)
 		return undefined;
 	try {
@@ -180,6 +181,7 @@ export class Studio {
 					...w.check && { check: w.check },
 					...w.order && { order: w.order },
 					...this.share && { share: this.share },
+					...this.burning.state && { burn: this.burning.state },
 					stale: !!w.gift && !!w.builtFrom && w.builtFrom !== bodyKey(w.gift),
 					canUndo: this.past.length > 0 || (this.backTo(w) !== undefined && !this.working && !this.brain.busy && !this.settling),
 				},
@@ -240,7 +242,7 @@ export class Studio {
 			key = crypto.randomUUID().replaceAll('-', '');
 			this.pages.set(key, file);
 		}
-		return { url: `/play/${key}`, title: p.title, real: p.real, made: p.made, ...p.sample && { sample: true } };
+		return { url: `/play/${key}`, title: p.title, real: p.real, made: p.made, ...p.sample && { sample: true }, ...p.needs && { needs: p.needs } };
 	}
 
 	page(key: string): string | undefined {
@@ -551,7 +553,8 @@ export class Studio {
 				w.before = { ...w.play, file: this.shelf.writePage(w.id, 'before.html', old) };
 		}
 		const made = Date.now();
-		w.play = { file: this.shelf.writePage(w.id, real ? 'real.html' : 'play.html', html), title, real, made };
+		const needs = needsBuild(html);
+		w.play = { file: this.shelf.writePage(w.id, real ? 'real.html' : 'play.html', html), title, real, made, ...needs && { needs } };
 		// 内容换了就换地址，界面才会重新载入
 		for (const [key, file] of this.pages) {
 			if (file === `${w.id}/${w.play.file}`)
@@ -939,6 +942,32 @@ export class Studio {
 		await this.shareHtml(renewSimPage(html));
 	}
 
+	readonly tools = new ToolShed(() => this.host);
+
+	async buildPlay(): Promise<void> {
+		const w = this.need();
+		const { play } = w;
+		const html = play && this.shelf.readPage(w.id, play.file);
+		if (!html)
+			throw new Error('还没有能玩的样子');
+		const out = await this.tools.build(html);
+		if (this.work !== w || w.play !== play)
+			return;
+		if ('error' in out) {
+			if (!this.env.ai || this.brain.busy)
+				throw new Error(`程序没编过：${out.error}`);
+			return void this.say(`扩展装好了，但是程序没编过，改好再试玩：\n${out.error.slice(0, 1500)}`);
+		}
+		this.keepPlay(w, out.html, play.title, play.real);
+		this.persist();
+		this.changed();
+	}
+
+	readonly burning = new Burning(() => this.host, () => {
+		const { work: w } = this;
+		return w?.play ? this.shelf.readPage(w.id, w.play.file) : undefined;
+	}, () => this.changed());
+
 	hideShare(): void {
 		this.share = undefined;
 		this.changed();
@@ -996,8 +1025,8 @@ export class Studio {
 					throw new Error('stopped');
 			}
 			this.oneStep = 'open';
-			const { wrote } = await this.brain.turn({ text: words, workspace: this.workspace, history: w.history, own, project: w.project, situation: this.situation(w), onToolInput: (_tool, json) => {
-				const draft = firmwareSoFar(json);
+			const { wrote } = await this.brain.turn({ text: words, workspace: this.workspace, history: w.history, own, project: w.project, situation: this.situation(w), onToolInput: (tool, json) => {
+				const draft = tool === 'simulate_board' ? firmwareSoFar(json) : undefined;
 				if (draft && draft !== this.draft) {
 					this.draft = draft;
 					this.show('code', '写程序', { why: '让屏幕、按键、灯照你说的动起来' });

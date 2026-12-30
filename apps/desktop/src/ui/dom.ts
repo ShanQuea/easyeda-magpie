@@ -30,6 +30,7 @@ export function s(tag: string, props: Record<string, string | number | undefined
 const ICONS: Record<string, string> = {
 	back: 'M15 5l-7 7 7 7',
 	phone: 'M8 3h8a1 1 0 011 1v16a1 1 0 01-1 1H8a1 1 0 01-1-1V4a1 1 0 011-1zM11 18h2',
+	burn: 'M7 7h10v10H7zM10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5',
 	undo: 'M9 7L4 12l5 5M4 12h10a6 6 0 016 6',
 	gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
 	lamp: 'M12 3v3M7 14a5 5 0 1110 0zM10 14v1a2 2 0 004 0v-1M18 14v5',

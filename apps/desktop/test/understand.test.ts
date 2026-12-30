@@ -29,6 +29,7 @@ describe('作品先叫什么', () => {
 	it('说了印什么字就用那个；没说就取头一句里的东西', () => {
 		expect(shortName('做一块力反馈智能旋钮的主板，四层板，圆形。板子上印「灵鹊旋钮」。')).toBe('灵鹊旋钮');
 		expect(shortName('帮我做一个桌面温湿度计，要能看时间')).toBe('桌面温湿度计');
+		expect(shortName('用 STM32F103 做个桌面番茄钟：小屏幕显示倒计时')).toBe('桌面番茄钟');
 		expect(shortName('小夜灯')).toBe('小夜灯');
 		expect(shortName('做一个')).toBe('做一个');
 	});

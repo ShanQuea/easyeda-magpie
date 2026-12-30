@@ -20,7 +20,7 @@ export interface WorkRecord {
 	builtFrom?: string;
 	partial?: { circuit: string; refs: Array<[string, DrawnPart[]]> };
 	built?: { instances: Array<{ id: string; brick: string }>; refs: Array<[string, DrawnPart[]]>; prints: string[]; pins?: Record<string, string>; made?: Workspace['made'] };
-	play?: { file: string; title: string; real: boolean; made: number; sample?: boolean };
+	play?: { file: string; title: string; real: boolean; made: number; sample?: boolean; needs?: string };
 	before?: { file: string; title: string; real: boolean; made: number };
 	board?: BoardView;
 	picks?: WorkState['picks'];

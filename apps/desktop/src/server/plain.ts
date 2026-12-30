@@ -131,6 +131,7 @@ export function plainError(error: unknown): { title: string; detail: string } {
 	const detail = typeof status === 'number' && status >= 400 && !said.includes(String(status)) ? `HTTP ${status}: ${said}` : said;
 	const known: Array<[RegExp, string]> = [
 		[/找不到嘉立创|CLI not found|ENOENT/i, '没找到嘉立创EDA 专业版，装好以后再试'],
+		[/从上次存盘的地方重新打开/, '嘉立创EDA 卡住了，已经重新打开，接着画'],
 		[/没有按时|in time|REQUEST_TIMEOUT/i, '嘉立创EDA 反应太慢，等一会儿再试一次'],
 		[/no room for/i, '板子太小，零件放不下：把尺寸调大一点，或者少放几颗灯'],
 		[/stock|缺货/i, '有零件没货，这次先停了。再做一次，问你的时候选「继续用这个型号」就照画'],

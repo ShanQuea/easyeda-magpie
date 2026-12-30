@@ -14,11 +14,12 @@ import { cutBlocks } from '../src/server/sheet-svg';
 const out = join(import.meta.dirname, '../schematics');
 const wanted = process.argv.slice(2);
 const all = builtinLibrary().all();
-const idOf = (brick: string) => brick.replace(/[^a-z0-9]+/g, '_');
+const idOf = (brick: string) => (brick.startsWith('mcu.') ? 'mcu' : brick.replace(/[^a-z0-9]+/g, '_'));
 const base = ['power.usb-c-5v', 'power.ldo-3v3'];
-const main = 'mcu.esp32-c3-mini';
+// 外设多，用脚多的 S3 带着画
+const main = 'mcu.esp32-s3';
 const mcus = all.filter(b => b.category === 'mcu' && b.id !== main).map(b => b.id);
-const heavy = ['sound.buzzer', 'motor.vibration'];
+const heavy = ['sound.buzzer', 'motor.vibration', 'display.tft-spi-header'];
 const rest = all.map(b => b.id).filter(id => !mcus.includes(id) && !heavy.includes(id));
 const instance = (brick: string) => ({ id: idOf(brick), brick, ...builtinLibrary().get(brick)!.count && { count: 3 } });
 const designs = [

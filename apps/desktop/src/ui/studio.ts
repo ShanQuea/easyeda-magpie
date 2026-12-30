@@ -4,7 +4,9 @@ import type { Paper } from './paper';
 import { GIFT_TEMPLATES } from '@jlc-magpie/bricks';
 import { STEPS } from '../shared/types';
 import { act, call, state } from './api';
+import { burnSheet } from './burn';
 import { ago, h, icon, live, sheet, toast } from './dom';
+import { needBar } from './extensions';
 import { flat } from './flat';
 import { MASKS } from './lamp';
 import { cheer } from './motion';
@@ -54,10 +56,12 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 		} }, h('i', {}, i < now ? icon('check') : String(i + 1)), STEP[step]);
 	}));
 	const tools = h('div', { class: 'tools' });
+	let drawBurn: (() => void) | undefined;
 	const drawTools = live(tools, () => [work().canUndo, !!work().project, !!work().play], () => [
 		h('button', { 'class': 'ghost', 'title': '撤销', 'aria-label': '撤销', 'disabled': !work().canUndo, 'onclick': () => act('undo') }, icon('undo')),
 		work().project && h('button', { 'class': 'ghost', 'title': '打开作品文件夹', 'aria-label': '打开作品文件夹', 'onclick': () => act('folder') }, icon('folder')),
 		h('button', { class: 'soft', disabled: !work().play, onclick: share }, icon('phone'), '手机玩'),
+		h('button', { class: 'soft', disabled: !work().play, title: '把程序写进焊好的真板子', onclick: () => (drawBurn = burnSheet()) }, icon('burn'), '烧进板子'),
 	]);
 
 	async function share(): Promise<void> {
@@ -267,7 +271,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 	function ask(p: NonNullable<typeof state.chat.prompt>): HTMLElement {
 		const answer = (value?: string) => act('answer', { id: p.id, value });
 		if (p.kind === 'confirm')
-			return h('div', { class: 'askbox' }, h('b', {}, p.title), h('ul', {}, p.lines.slice(0, 8).map(l => h('li', {}, l)), p.lines.length > 8 && h('li', {}, `还有 ${p.lines.length - 8} 项`)), h('div', { class: 'line' }, h('button', { class: 'main', onclick: () => answer('yes') }, '可以'), !p.sensitive && h('button', { class: 'soft', onclick: () => answer('always') }, '这类都可以'), h('button', { class: 'soft', onclick: () => answer() }, '不要')));
+			return h('div', { class: 'askbox' }, h('b', {}, p.title), h('ul', {}, p.lines.slice(0, 8).map(l => h('li', {}, l)), p.lines.length > 8 && h('li', {}, `还有 ${p.lines.length - 8} 项`)), h('div', { class: 'line' }, h('button', { class: 'main', onclick: () => answer('yes') }, p.yes ?? '可以'), !p.sensitive && h('button', { class: 'soft', onclick: () => answer('always') }, '这类都可以'), h('button', { class: 'soft', onclick: () => answer() }, p.no ?? '不要')));
 		if (p.kind === 'choose')
 			return h('div', { class: 'askbox' }, h('b', {}, p.title), p.options.map(o => h('button', { class: 'opt', onclick: () => answer(o.value) }, h('b', {}, o.label), o.hint && h('small', {}, o.hint))));
 		const input = h('input', { type: 'text' });
@@ -317,7 +321,8 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 	const frame = h('iframe', { title: '试玩', allow: 'autoplay; fullscreen', sandbox: 'allow-scripts allow-modals' });
 	const frame2 = h('iframe', { title: '之前的样子', sandbox: 'allow-scripts' });
 	const tell = (command: string, value?: unknown, to = frame) => to.contentWindow?.postMessage({ magpie: true, command, value }, '*');
-	const playBox = h('div', { class: 'pane play' }, frame);
+	const need = needBar();
+	const playBox = h('div', { class: 'pane play' }, frame, need.node);
 	const sheetBox = h('div', { class: 'pane sheets' });
 	const flatBox = h('div', { class: 'pane' });
 	const partsBox = h('div', { class: 'pane parts' });
@@ -386,6 +391,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 		badge.className = `badge${p?.real ? ' real' : ''}`;
 		badge.hidden = view !== 'play' || (!p && !work().gift);
 		frame.hidden = !p;
+		need.update();
 	};
 	const drawPicks = live(sheetBox, () => [view === 'sheet', page, !!work().sheets?.length, work().sheets?.length ? 0 : work().picks], () => {
 		sheetPaper = undefined;
@@ -635,6 +641,7 @@ export function studio(id: string): { node: HTMLElement; update: () => void; poi
 		card.hidden = view !== 'flat' || (tour < 0 && !picked);
 		for (const draw of [drawRail, drawTools, drawStepPane, drawLog, drawSend, drawSheet, drawViews, drawControls, drawPlay, drawFlat, drawParts, drawCompare, drawDraft, drawCard, drawCard2, drawLive])
 			draw();
+		drawBurn?.();
 		if (view === 'flat')
 			map?.light(lit.refs, lit.at);
 		// 长活做完，窗口不在前面就响一声提醒
