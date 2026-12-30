@@ -120,6 +120,17 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 	};
 
 	const buttonPins = board.parts.flatMap(p => (p.kind === 'button' ? [p.pin] : []));
+	const nameOf = (part: SimPart): string => {
+		if (part.kind === 'button')
+			return buttonPins.length > 1 ? `${t('按键', 'Button')} ${buttonPins.indexOf(part.pin) + 1}` : t('按键', 'Button');
+		const base = (p: SimPart) => (p.kind === 'knob'
+			? p.light ? t('光线', 'Light') : p.title || t('旋钮', 'Knob')
+			: ({ ws2812: t('彩灯', 'Lights'), led: t('指示灯', 'LED'), buzzer: t('蜂鸣器', 'Buzzer'), motor: t('震动', 'Vibration'), oled: t('屏幕', 'Display'), sensor: t('温湿度', 'Climate'), clock: t('时钟', 'Clock'), mcu: t('主控', 'MCU') } as Record<string, string>)[p.kind] ?? p.label);
+		const same = board.parts.filter(p => p.kind !== 'button' && base(p) === base(part));
+		return same.length > 1 ? `${base(part)} ${same.indexOf(part) + 1}` : base(part);
+	};
+	const pinOf = (part: SimPart) => ('pin' in part ? pinName(part.pin) : '');
+	const detail = (part: SimPart) => [part.refs?.join('、') ?? part.label, pinOf(part)].filter(Boolean).join(' · ');
 	const sensorValues = new Map<number, { temperature: number; humidity: number }>();
 	const clockShift = new Map<number, number>();
 	const localNow = () => Date.now() - new Date().getTimezoneOffset() * 60000;
@@ -146,6 +157,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 		oled: (event: OledEvent) => void;
 		reading: (address: number) => void;
 		press: (pin: number, down: boolean) => void;
+		point: (part?: SimPart) => void;
 		clear: () => void;
 		look: (command: string, value: unknown) => void;
 		/** 拍一张：图片地址 */
@@ -223,7 +235,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				const g = svgEl('g', { class: 'button' }, partsLayer);
 				svgEl('rect', { 'x': x - 3, 'y': Y(y) - 3, 'width': 6, 'height': 6, 'rx': 0.5, 'fill': '#3a3d42', 'stroke': '#a9adb3', 'stroke-width': 0.2 }, g);
 				caps.set(part.pin, svgEl('circle', { 'cx': x, 'cy': Y(y), 'r': 1.9, 'fill': '#16181b', 'stroke': '#61666d', 'stroke-width': 0.25 }, g));
-				labelOf(x, Y(y) + 5.2, `${part.label} [${buttonPins.indexOf(part.pin) + 1}]`);
+				labelOf(x, Y(y) + 5.2, nameOf(part));
 				g.addEventListener('pointerdown', (event) => {
 					event.preventDefault();
 					press(part.pin, true);
@@ -297,6 +309,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 					node.textContent = readingText(address);
 			},
 			press: (pin, down) => caps.get(pin)?.setAttribute('fill', down ? '#4a4f57' : '#16181b'),
+			point: () => {},
 			clear: () => {
 				for (const pin of strips.keys()) {
 					for (const led of strips.get(pin)!) {
@@ -400,6 +413,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 			return node;
 		};
 		const readings = new Map<number, HTMLElement>();
+		const names = new Map<SimPart, HTMLElement>();
 		const missing: string[] = [];
 		for (const part of board.parts) {
 			const groups = groupsOf(part);
@@ -411,14 +425,22 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 			if (g === undefined)
 				continue;
 			const off = groups.some(x => x >= 0 && !onBoard(x));
-			const name = part.kind === 'ws2812' ? part.refs!.length > 1 ? `${part.refs![0]}…${part.refs!.at(-1)}` : part.refs![0]! : part.refs?.[0] ?? part.label;
-			const base = part.kind === 'button' ? `${name} [${buttonPins.indexOf(part.pin) + 1}]` : part.kind === 'oled' ? `${name} ${t('屏幕', 'display')}` : name;
-			if (off)
-				tag(g, `${base} · ${t('不在板上', 'off the board')}`, 'warn');
-			else if (part.kind !== 'ws2812')
-				tag(g, base);
-			if (part.kind === 'sensor' || part.kind === 'clock')
-				readings.set(part.address, tag(g, readingText(part.address), 'reading'));
+			if (off) {
+				tag(g, `${nameOf(part)}${part.refs?.[0] ? ` ${part.refs[0]}` : ''} · ${t('不在板上', 'off the board')}`, 'warn');
+			}
+			else if (part.kind === 'button') {
+				names.set(part, tag(g, buttonPins.length > 1 ? String(buttonPins.indexOf(part.pin) + 1) : t('按我', 'Press'), 'num'));
+			}
+			else if (part.kind === 'sensor' || part.kind === 'clock') {
+				const node = tag(g, `${nameOf(part)} `, 'name');
+				const value = el('b', {}, readingText(part.address));
+				node.append(value);
+				readings.set(part.address, value);
+				names.set(part, node);
+			}
+			else if (part.kind !== 'ws2812' && part.kind !== 'oled') {
+				names.set(part, tag(g, nameOf(part), 'name'));
+			}
 		}
 		const offBoard = board.parts.flatMap(part => groupsOf(part).flatMap((g, i) => (g >= 0 && !onBoard(g) ? [part.refs![i]!] : [])));
 		if (offBoard.length)
@@ -428,8 +450,44 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 		if (scene.omitted)
 			board.notes.push(t(`离板子远的 ${scene.omitted} 个元件和模拟无关，没有画出来`, `${scene.omitted} parts far from the board are not shown`));
 
-		interface Screen { canvas: HTMLCanvasElement; quad: number[]; frame: number[]; body: number[][]; texture: WebGLTexture | null }
+		interface Screen { canvas: HTMLCanvasElement; quad: number[]; face: number[]; body: number[][]; skin: HTMLCanvasElement; skinTexture: WebGLTexture | null; texture: WebGLTexture | null }
 		const screens = new Map<number, Screen>();
+		const moduleSkin = (w: number, h: number) => {
+			const k = 24;
+			const c = doc.createElement('canvas');
+			c.width = Math.round(w * k);
+			c.height = Math.round(h * k);
+			const ctx = c.getContext('2d')!;
+			ctx.fillStyle = '#16306b';
+			ctx.fillRect(0, 0, c.width, c.height);
+			for (const [x, y] of [[2.2, 2.2], [w - 2.2, 2.2], [2.2, h - 2.2], [w - 2.2, h - 2.2]] as const) {
+				ctx.fillStyle = '#c9a35a';
+				ctx.beginPath();
+				ctx.arc(x * k, y * k, 1.55 * k, 0, 7);
+				ctx.fill();
+				ctx.fillStyle = '#101114';
+				ctx.beginPath();
+				ctx.arc(x * k, y * k, 1.05 * k, 0, 7);
+				ctx.fill();
+			}
+			for (let i = 0; i < 4; i++) {
+				const x = w / 2 + (i - 1.5) * 2.54;
+				ctx.fillStyle = '#c9a35a';
+				ctx.beginPath();
+				ctx.arc(x * k, 2.2 * k, 0.85 * k, 0, 7);
+				ctx.fill();
+				ctx.fillStyle = '#e6e8ec';
+				ctx.fillRect((x - 0.32) * k, (2.2 - 0.32) * k, 0.64 * k, 0.64 * k);
+			}
+			ctx.fillStyle = '#07080a';
+			ctx.fillRect((w / 2 - 13) * k, 5 * k, 26 * k, 15.5 * k);
+			const glass = ctx.createLinearGradient(0, 5 * k, 0, 20.5 * k);
+			glass.addColorStop(0, 'rgba(255,255,255,.02)');
+			glass.addColorStop(1, 'rgba(255,255,255,.09)');
+			ctx.fillStyle = glass;
+			ctx.fillRect((w / 2 - 13) * k, 5 * k, 26 * k, 15.5 * k);
+			return c;
+		};
 		const boardBox = scene.groups[0]!.box;
 		const boardCenter = [(boardBox[0] + boardBox[3]) / 2, (boardBox[1] + boardBox[4]) / 2];
 		for (const part of board.parts) {
@@ -449,15 +507,18 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 			const z = b[5] + 0.3;
 			const at = (u: number, v: number, dz = 0): number[] => [hx + right[0] * u + away[0] * (v - 2.2), hy + right[1] * u + away[1] * (v - 2.2), z + dz];
 			const rect = (u0: number, v0: number, u1: number, v1: number, dz: number) => [...at(u0, v0, dz), ...at(u1, v0, dz), ...at(u1, v1, dz), ...at(u0, v1, dz)];
+			const wall = (u0: number, v0: number, u1: number, v1: number) => [...at(u0, v0), ...at(u1, v1), ...at(u1, v1, 1.2), ...at(u0, v0, 1.2)];
 			screens.set(part.address, {
 				canvas: doc.createElement('canvas'),
-				body: [rect(-W / 2, 0, W / 2, H, 1.2), rect(-W / 2, 0, W / 2, H, 0)],
-				frame: rect(-13, 5, 13, 20.5, 1.25),
+				skin: moduleSkin(W, H),
+				face: rect(-W / 2, 0, W / 2, H, 1.2),
+				body: [rect(-W / 2, 0, W / 2, H, 0), wall(-W / 2, 0, W / 2, 0), wall(W / 2, 0, W / 2, H), wall(W / 2, H, -W / 2, H), wall(-W / 2, H, -W / 2, 0)],
 				quad: rect(-11, 6.8, 11, 17.8, 1.3),
+				skinTexture: null,
 				texture: null,
 			});
 			labels.push({ node: (() => {
-				const node = el('div', { class: 'tag module' }, t('插上的屏幕模块', 'plug-in display module'));
+				const node = el('div', { class: 'tag name module' }, t('屏幕（插在排针上）', 'Display (plugs into the header)'));
 				overlay.append(node);
 				return node;
 			})(), at: () => at(0, H, 1.3) as [number, number, number] });
@@ -491,6 +552,7 @@ export function simPage(board: SimBoard, runtime: { mjs?: string; wasm?: string;
 				}
 				dirty = true;
 			},
+			point: part => names.forEach((node, key) => node.classList.toggle('point', key === part)),
 			clear: () => {
 				for (let g = 0; g < G; g++)
 					state.set([0, 0, 0], g * 4);
@@ -566,7 +628,9 @@ void main() {
 	float amb = 0.10 + 0.12 * (n.z * 0.5 + 0.5);
 	float key = max(dot(n, l1), 0.0) * 0.85 + max(dot(n, l2), 0.0) * 0.22;
 	float fr = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
-	vec3 c = metal ? base * (env * 1.15 + amb) : base * (amb + key) + env * fr * 0.8;
+	// 板面是一层有点反光的漆：底色压深，亮处靠反光，不是平涂的绿
+	bool paint = v_group == 0u && !metal && hi < 0.9;
+	vec3 c = metal ? base * (env * 1.15 + amb) : paint ? base * (amb + key * 0.62) + env * (fr * 0.9 + 0.035) : base * (amb + key) + env * fr * 0.8;
 	c *= u_day;
 	// 板上每颗亮着的灯都照得到旁边
 	for (int i = 0; i < u_lamps; i++) {
@@ -610,7 +674,11 @@ precision mediump float;
 in vec2 v_uv;
 uniform sampler2D u_tex; uniform vec4 u_color; uniform int u_textured;
 out vec4 o;
-void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_color; }`);
+void main() {
+	if (u_textured == 0) o = u_color;
+	else if (u_textured == 2) o = vec4(0.0, 0.0, 0.0, texture(u_tex, v_uv).a * u_color.a);
+	else o = vec4(texture(u_tex, v_uv).rgb * u_color.rgb, 1.0);
+}`);
 
 		const stateTex = gl.createTexture();
 		gl.bindTexture(gl.TEXTURE_2D, stateTex);
@@ -649,11 +717,39 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.canvas);
 			dirty = true;
 		}
+		const still = (source: HTMLCanvasElement) => {
+			const texture = gl.createTexture();
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+			gl.generateMipmap(gl.TEXTURE_2D);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+			return texture;
+		};
 		for (const s of screens.values()) {
 			s.canvas.width = 1;
 			s.canvas.height = 1;
 			uploadScreen(s);
+			s.skinTexture = still(s.skin);
 		}
+		const shadow = (() => {
+			const xs = outline.map(p => p[0]);
+			const ys = outline.map(p => p[1]);
+			const reach = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) * 0.3;
+			const [x0, y0, x1, y1] = [Math.min(...xs) - reach, Math.min(...ys) - reach, Math.max(...xs) + reach, Math.max(...ys) + reach];
+			if (![x0, y0, x1, y1].every(Number.isFinite))
+				return undefined;
+			const c = doc.createElement('canvas');
+			c.width = c.height = 256;
+			const ctx = c.getContext('2d')!;
+			ctx.filter = 'blur(16px)';
+			ctx.beginPath();
+			for (const [x, y] of outline)
+				ctx.lineTo((x - x0) / (x1 - x0) * 256, (y - y0) / (y1 - y0) * 256);
+			ctx.fill();
+			return { texture: still(c), quad: [x0, y0, -5, x1, y0, -5, x1, y1, -5, x0, y1, -5] };
+		})();
 
 		const loading = el('div', { class: 'banner' }, t('正在载入 3D 板子…', 'Loading the 3D board…'));
 		stage.append(loading);
@@ -778,35 +874,38 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 			gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
 			if (pick)
 				return;
-			// 屏幕模块
-			gl.useProgram(quadProgram);
-			gl.uniformMatrix4fv(gl.getUniformLocation(quadProgram, 'u_mvp'), false, mvp);
-			gl.bindVertexArray(quadVao);
-			gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-			const quad = (corners: number[], color: number[] | null) => {
+			const quads = () => {
+				gl.useProgram(quadProgram);
+				gl.uniformMatrix4fv(gl.getUniformLocation(quadProgram, 'u_mvp'), false, mvp);
+				gl.uniform1i(gl.getUniformLocation(quadProgram, 'u_tex'), 0);
+				gl.activeTexture(gl.TEXTURE0);
+				gl.bindVertexArray(quadVao);
+				gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+				gl.enable(gl.BLEND);
+				gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+			};
+			const quad = (corners: number[], mode: number, color: number[], texture: WebGLTexture | null = null) => {
 				const uv = [0, 0, 1, 0, 1, 1, 0, 1];
 				const v: number[] = [];
 				for (const i of [0, 1, 2, 0, 2, 3])
 					v.push(corners[i * 3]!, corners[i * 3 + 1]!, corners[i * 3 + 2]!, uv[i * 2]!, uv[i * 2 + 1]!);
 				gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
-				gl.uniform1i(gl.getUniformLocation(quadProgram, 'u_textured'), color ? 0 : 1);
-				if (color)
-					gl.uniform4fv(gl.getUniformLocation(quadProgram, 'u_color'), color);
+				gl.uniform1i(gl.getUniformLocation(quadProgram, 'u_textured'), mode);
+				gl.uniform4fv(gl.getUniformLocation(quadProgram, 'u_color'), color);
+				if (texture)
+					gl.bindTexture(gl.TEXTURE_2D, texture);
 				gl.drawArrays(gl.TRIANGLES, 0, 6);
 			};
-			gl.enable(gl.BLEND);
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-			for (const s of screens.values()) {
-				quad(s.body[1]!, [0.06, 0.16, 0.42, 0.55]);
-				quad(s.body[0]!, [0.12, 0.27, 0.62, 0.82]);
-				quad(s.frame, [0.02, 0.02, 0.03, 1]);
-				gl.activeTexture(gl.TEXTURE0);
-				gl.bindTexture(gl.TEXTURE_2D, s.texture);
-				gl.uniform1i(gl.getUniformLocation(quadProgram, 'u_tex'), 0);
-				quad(s.quad, null);
+			// 板子在桌上的影子：从背面看就不画了
+			if (shadow && cam.pitch > 0.05) {
+				quads();
+				gl.depthMask(false);
+				quad(shadow.quad, 2, [0, 0, 0, 0.55], shadow.texture);
+				gl.depthMask(true);
 			}
 			// 灯的光晕：叠加混合，不挡后面
 			const lit = glows.filter(g => g.level > 0);
+			gl.enable(gl.BLEND);
 			if (lit.length) {
 				const data = new Float32Array(lit.length * 7);
 				lit.forEach((glow, i) => {
@@ -824,6 +923,15 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 				gl.disable(gl.DEPTH_TEST);
 				gl.drawArrays(gl.POINTS, 0, lit.length);
 				gl.enable(gl.DEPTH_TEST);
+			}
+			// 屏幕模块盖在光晕上面，字才看得清
+			quads();
+			const dusk = 0.35 + 0.65 * day;
+			for (const s of screens.values()) {
+				for (const side of s.body)
+					quad(side, 0, [0.05 * dusk, 0.1 * dusk, 0.24 * dusk, 1]);
+				quad(s.face, 1, [dusk, dusk, dusk, 1], s.skinTexture);
+				quad(s.quad, 1, [1, 1, 1, 1], s.texture);
 			}
 			gl.bindVertexArray(null);
 			// 标签跟着转
@@ -1028,40 +1136,84 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 		side.append(box);
 		return box;
 	};
-	const sensors = board.parts.filter(p => p.kind === 'sensor');
-	if (sensors.length) {
-		const box = panel(t('环境（拖动试试）', 'Environment (drag me)'), false, true);
+	const link = (node: HTMLElement, part: SimPart) => {
+		node.title = detail(part);
+		for (const name of ['pointerenter', 'focusin'])
+			node.addEventListener(name, () => view.point(part));
+		for (const name of ['pointerleave', 'focusout'])
+			node.addEventListener(name, () => view.point());
+	};
+	const slider = (box: HTMLElement, part: SimPart, name: string, range: { min: number; max: number; step?: number; value: number; unit: string; ends?: [string, string] }, change: (value: number) => void) => {
+		const row = el('label', { class: 'slider' });
+		const input = el('input', { type: 'range', min: String(range.min), max: String(range.max), step: String(range.step ?? 1), value: String(range.value) });
+		const value = el('b', {}, `${range.value}${range.unit}`);
+		const fill = () => input.style.setProperty('--at', `${(Number(input.value) - range.min) / (range.max - range.min) * 100}%`);
+		fill();
+		input.addEventListener('input', () => {
+			value.textContent = `${input.value}${range.unit}`;
+			fill();
+			change(Number(input.value));
+		});
+		row.append(el('span', {}, name), value, input);
+		if (range.ends)
+			row.append(el('small', {}, range.ends[0]), el('small', {}, range.ends[1]));
+		link(row, part);
+		box.append(row);
+	};
+	const sensors = board.parts.flatMap(p => (p.kind === 'sensor' ? [p] : []));
+	const knobs = board.parts.flatMap(p => (p.kind === 'knob' ? [p] : []));
+	/** 旋钮和感光的值，满量程 65535 */
+	const knobValues = new Map<number, number>();
+	const analog = (box: HTMLElement, part: Extract<SimPart, { kind: 'buzzer' | 'motor' | 'knob' }>) => {
+		knobValues.set(part.pin, 32768);
+		slider(box, part, nameOf(part), { min: 0, max: 100, value: 50, unit: '%', ...part.light && { ends: [t('暗', 'dark'), t('亮', 'bright')] } }, (value) => {
+			const raw = Math.round(value * 655.35);
+			knobValues.set(part.pin, raw);
+			current?.hw.setAdc(part.pin, raw);
+			chipRun?.chip.setAdc(part.pin, raw);
+		});
+	};
+	if (sensors.length || knobs.some(k => k.light)) {
+		const box = panel(t('环境', 'Surroundings'), false, true);
 		for (const s of sensors) {
-			if (s.kind !== 'sensor')
-				continue;
 			const values = { temperature: 25, humidity: 50 };
 			sensorValues.set(s.address, values);
-			const slider = (name: string, unit: string, min: number, max: number, key: 'temperature' | 'humidity') => {
-				const row = el('label', { class: 'slider' });
-				const input = el('input', { type: 'range', min: String(min), max: String(max), step: '0.5', value: String(values[key]) });
-				const value = el('b', {}, `${values[key]}${unit}`);
-				input.addEventListener('input', () => {
-					values[key] = Number(input.value);
-					value.textContent = `${values[key]}${unit}`;
-					current?.hw.setSensor(s.address, values);
-					chipRun?.chip.setSensor(s.address, values);
-					view.reading(s.address);
-				});
-				row.append(el('span', {}, `${s.refs?.[0] ?? s.label} ${name}`), input, value);
-				box.append(row);
+			const send = () => {
+				current?.hw.setSensor(s.address, values);
+				chipRun?.chip.setSensor(s.address, values);
+				view.reading(s.address);
 			};
-			slider(t('温度', 'temperature'), '°C', -10, 50, 'temperature');
-			slider(t('湿度', 'humidity'), '%', 0, 100, 'humidity');
+			const nth = sensors.length > 1 ? ` ${sensors.indexOf(s) + 1}` : '';
+			slider(box, s, `${t('温度', 'Temperature')}${nth}`, { min: -10, max: 50, step: 0.5, value: 25, unit: '°C' }, (v) => {
+				values.temperature = v;
+				send();
+			});
+			slider(box, s, `${t('湿度', 'Humidity')}${nth}`, { min: 0, max: 100, value: 50, unit: '%' }, (v) => {
+				values.humidity = v;
+				send();
+			});
 			view.reading(s.address);
+		}
+		for (const knob of knobs) {
+			if (knob.light)
+				analog(box, knob);
+		}
+	}
+	if (knobs.some(k => !k.light)) {
+		const box = panel(t('旋钮', 'Knob'), false, true);
+		for (const knob of knobs) {
+			if (!knob.light)
+				analog(box, knob);
 		}
 	}
 	for (const part of board.parts) {
 		if (part.kind !== 'clock')
 			continue;
 		clockShift.set(part.address, 0);
-		const box = panel(t('时钟芯片', 'Clock chip'), false, true);
+		const box = panel(t('时间', 'Time'), false, true);
 		box.append(el('p', { class: 'hint' }, t('想试闹钟，把时间拨到响之前一点', 'To try an alarm, set the time to just before it')));
 		const row = el('div', { class: 'row' });
+		link(row, part);
 		const input = el('input', { 'id': `clock-${part.address}`, 'type': 'time', 'step': '1', 'value': readingText(part.address), 'aria-label': t('时间', 'Time') });
 		const set = el('button', {}, t('拨过去', 'Set'));
 		set.addEventListener('click', () => {
@@ -1080,13 +1232,13 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 	}
 	if (buttonPins.length) {
 		const box = panel(t('按键', 'Buttons'), false, true);
-		box.append(el('p', { class: 'hint' }, t('点住板子上的按键，或者按下面的按钮、键盘数字键 1、2…', 'Hold a button on the board, or use the buttons below or number keys 1, 2…')));
+		box.append(el('p', { class: 'hint' }, t('板子上的按键也能点；键盘按 1、2… 也行', 'You can also press the buttons on the board, or keys 1, 2…')));
 		const list = el('div', { class: 'keys' });
 		for (const part of board.parts) {
 			if (part.kind !== 'button')
 				continue;
-			const key = el('button', { class: 'key' }, `${part.refs?.[0] ?? part.label} [${buttonPins.indexOf(part.pin) + 1}]`);
-			key.title = pinName(part.pin);
+			const key = el('button', { class: 'key' }, nameOf(part));
+			link(key, part);
 			key.addEventListener('pointerdown', (event) => {
 				event.preventDefault();
 				key.setPointerCapture(event.pointerId);
@@ -1104,26 +1256,6 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 		}
 		box.append(list);
 	}
-	const knobs = board.parts.flatMap(p => (p.kind === 'knob' ? [p] : []));
-	const knobValues = new Map<number, number>();
-	if (knobs.length) {
-		const box = panel(t('旋钮和感光（拖动试试）', 'Knobs and light (drag to change)'), false, true);
-		for (const knob of knobs) {
-			knobValues.set(knob.pin, 32768);
-			const row = el('label', { class: 'slider' });
-			const input = el('input', { type: 'range', min: '0', max: '100', value: '50' });
-			const value = el('b', {}, '50%');
-			input.addEventListener('input', () => {
-				const raw = Math.round(Number(input.value) * 655.35);
-				knobValues.set(knob.pin, raw);
-				value.textContent = `${input.value}%`;
-				current?.hw.setAdc(knob.pin, raw);
-				chipRun?.chip.setAdc(knob.pin, raw);
-			});
-			row.append(el('span', {}, `${knob.title ?? knob.label}${knob.light ? t('（左暗右亮）', ' (left is dark)') : ''} ${pinName(knob.pin)}`), input, value);
-			box.append(row);
-		}
-	}
 
 	const buzzers = new Set(board.parts.flatMap(p => (p.kind === 'buzzer' ? [p.pin] : [])));
 	const motors = new Set(board.parts.flatMap(p => (p.kind === 'motor' ? [p.pin] : [])));
@@ -1135,24 +1267,31 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 			set(0, 0);
 	};
 	if (buzzers.size || motors.size) {
-		const box = panel(t('声音和震动', 'Sound and vibration'), false, true);
+		const box = panel(motors.size ? t('声音和震动', 'Sound and vibration') : t('声音', 'Sound'), false, true);
 		const row = el('div', { class: 'row' });
 		if (buzzers.size) {
-			const sound = el('button', { class: 'sound' }, t('🔊 点一下打开声音', '🔊 Tap to turn sound on'));
+			const sound = el('button', { class: 'sound' }, t('打开声音', 'Turn sound on'));
 			// 浏览器要用户点过才让出声
 			const wake = () => {
 				audio ??= new AudioContext();
 				void audio.resume();
 				if (!mute)
-					sound.textContent = t('🔊 声音开着', '🔊 Sound on');
+					sound.textContent = t('声音开着', 'Sound on');
 			};
-			doc.addEventListener('pointerdown', wake, { once: true });
+			let opened = false;
+			doc.addEventListener('pointerdown', (event) => {
+				if (event.target === sound)
+					return;
+				opened = true;
+				wake();
+			}, { once: true });
 			sound.addEventListener('click', () => {
-				if (audio)
+				if (opened)
 					mute = !mute;
+				opened = true;
 				wake();
 				if (mute) {
-					sound.textContent = t('🔇 静音', '🔇 Muted');
+					sound.textContent = t('已静音', 'Muted');
 					quiet();
 				}
 			});
@@ -1162,7 +1301,9 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 		for (const part of board.parts) {
 			if (part.kind !== 'buzzer' && part.kind !== 'motor')
 				continue;
-			const light = el('span', { class: 'chipmark' }, `${part.refs?.[0] ?? part.label} ${part.kind === 'buzzer' ? '♪' : '≋'}`);
+			const idle = part.kind === 'buzzer' ? t('没在响', 'Silent') : t('没在震', 'Still');
+			const light = el('span', { class: 'chipmark' }, idle);
+			link(light, part);
 			row.append(light);
 			let tone: { osc: OscillatorNode; gain: GainNode } | undefined;
 			let shaking: ReturnType<typeof setInterval> | undefined;
@@ -1170,7 +1311,7 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 				const active = part.kind === 'buzzer' ? freq >= 20 && freq <= 20000 && level > 0 && level < 1 : level > 0;
 				light.classList.toggle('on', active);
 				if (part.kind === 'buzzer') {
-					light.textContent = `${part.refs?.[0] ?? part.label} ♪${active ? ` ${Math.round(freq)} Hz` : ''}`;
+					light.textContent = active ? `${t('在响', 'Beeping')} ${Math.round(freq)} Hz` : idle;
 					if (!audio)
 						return;
 					if (!tone) {
@@ -1185,6 +1326,7 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 					tone.gain.gain.setTargetAtTime(active && !mute ? 0.06 : 0, audio.currentTime, 0.004);
 				}
 				else {
+					light.textContent = active ? t('在震', 'Shaking') : idle;
 					doc.body.classList.toggle('shaking', active);
 					clearInterval(shaking);
 					shaking = undefined;
@@ -1261,6 +1403,9 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 	for (const note of board.notes)
 		notes.append(el('li', {}, note));
 	side.append(notes);
+
+	const controls = side.querySelectorAll('.play :is(.slider, .key, .row)').length;
+	doc.body.classList.add(controls > 3 ? 'rich' : controls ? 'few' : 'bare');
 
 	const setStatus = (text: string, cls: string) => {
 		status.textContent = text;
@@ -1474,8 +1619,9 @@ void main() { o = u_textured == 1 ? vec4(texture(u_tex, v_uv).rgb, 1.0) : u_colo
 		quiet();
 		void stop().then(() => setStatus(t('已停止', 'Stopped'), 'idle'));
 	});
+	const typing = (event: Event) => event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLInputElement && event.target.type !== 'range');
 	doc.addEventListener('keydown', (event) => {
-		if (event.target === editor || event.target === sendInput || event.repeat)
+		if (typing(event) || event.repeat)
 			return;
 		const index = Number(event.key) - 1;
 		if (index >= 0 && buttonPins[index] !== undefined)

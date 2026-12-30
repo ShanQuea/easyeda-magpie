@@ -9,7 +9,7 @@ export { createI2cDevices } from './i2c-devices';
 export type { Mcu32 } from './mcu32';
 export { createMcu32, readMcu32Firmware } from './mcu32';
 export type { SimRuntime } from './page';
-export { buildSimPage } from './page';
+export { buildSimPage, renewSimPage } from './page';
 export type { PlayJob, PlayResult } from './playtest';
 export { PYTHON_SHIMS } from './python';
 export { createRv32 } from './rv32';

@@ -279,6 +279,7 @@ export const simTools: Tool[] = [
 				board: scene ? '3D model exported from EasyEDA' : Object.keys(placed).length ? 'sketch with PCB positions' : 'sketch, laid out automatically (no PCB yet)',
 				wiring: wiring ? 'traced from the schematic netlist' : 'from the brick plan (not drawn yet)',
 				simulated: sim.parts.map(p => `${p.refs?.join(',') ?? p.id} (${p.kind}${'pin' in p ? ` ${pinLabel(sim.chip, p.pin)}` : ''}${'address' in p ? ` 0x${p.address.toString(16)}` : ''})`),
+				...sim.parts.some(p => p.kind === 'button') && { buttonsOnPage: { names: Object.fromEntries(sim.parts.flatMap(p => (p.kind === 'button' ? [p] : [])).map((p, i, all) => [p.refs?.[0] ?? p.id, all.length > 1 ? `${zh ? '按键' : 'Button'} ${i + 1}` : zh ? '按键' : 'Button'])), note: 'The page shows these names, not the designators. Use them when talking to the user' } },
 				...problems.length && { problems },
 				...played && { playtest: { ...!played.ok && { problems: played.problems }, seen: played.seen, note: 'What the program really did. Do not tell the user anything that contradicts it' } },
 				notes: sim.notes.filter(n => !problems.includes(n)),

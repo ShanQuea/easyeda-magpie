@@ -1,6 +1,6 @@
 import type { SimDevice } from '@jlc-magpie/bricks';
 import { describe, expect, it } from 'vitest';
-import { buildSimPage, layoutSimBoard } from '../src';
+import { buildSimPage, layoutSimBoard, renewSimPage } from '../src';
 
 const devices: SimDevice[] = [
 	{ instance: 'mcu', brick: 'mcu.esp32-c3-mini', name: { zh: 'ESP32-C3 主控', en: 'ESP32-C3 MCU' }, count: 1, model: 'esp32-c3', pins: {} },
@@ -37,6 +37,15 @@ describe('模拟页', () => {
 		expect(html.match(/<\/script>/g)).toHaveLength(3);
 		const json = html.match(/<script id="board" type="application\/json">([\s\S]*?)<\/script>/)![1]!;
 		expect(JSON.parse(json).firmware).toBe('print("</script>")');
+	});
+
+	it('以前存的试玩页换成现在的界面，板子、程序、运行库都还在', () => {
+		const board = layoutSimBoard(devices, { title: '旧的', firmware: 'print(1)', locale: 'zh' });
+		const now = buildSimPage(board, { mjs: 'export const m = "</script>"', wasm: 'AAAA' });
+		const old = now.replace(/<style>[\s\S]*?<\/style>/, '<style>.old{}</style>');
+		expect(old).not.toBe(now);
+		expect(renewSimPage(old)).toBe(now);
+		expect(renewSimPage('<p>别的页面</p>')).toBe('<p>别的页面</p>');
 	});
 
 	it('rP2040 的板子才带芯片模拟和 bootrom，I2C 带上接的脚', () => {
