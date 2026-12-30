@@ -29,41 +29,43 @@ export interface Mcu32Spec {
 const span = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
 const [PA, PB, PC] = [0, 16, 32];
 
-const f1 = (shift: number): Omit<Mcu32Spec, 'id' | 'label' | 'core' | 'flash' | 'ram'> => ({
-	layout: 'f1',
-	hz: 8e6,
-	hsi: 8e6,
-	hse: 8e6,
-	ports: [0x40010800, 0x40010C00, 0x40011000, 0x40011400, 0x40011800],
-	exti: [6, 7, 8, 9, 10, 23, 23, 23, 23, 23, 40, 40, 40, 40, 40, 40].map(n => n + shift),
-	dma: span(11 + shift, 7),
-	adc: { irq: 18 + shift, bits: 12, pins: [...span(PA, 8), PB, PB + 1, ...span(PC, 6)] },
-	timers: [
-		{ n: 1, base: 0x40012C00, irq: 25 + shift, compare: 27 + shift, dma: [5, 2, 3, 6, 4] },
-		{ n: 2, base: 0x40000000, irq: 28 + shift, dma: [2, 5, 7, 1, 7] },
-		{ n: 3, base: 0x40000400, irq: 29 + shift, dma: [3, 6, 0, 2, 3] },
-		{ n: 4, base: 0x40000800, irq: 30 + shift, dma: [7, 1, 4, 5, 0] },
-	],
-	uarts: [
-		{ base: 0x40013800, irq: 37 + shift, tx: 4, rx: 5 },
-		{ base: 0x40004400, irq: 38 + shift, tx: 7, rx: 6 },
-		{ base: 0x40004800, irq: 39 + shift, tx: 2, rx: 3 },
-	],
-	spis: [
-		{ base: 0x40013000, irq: 35 + shift, tx: 3, rx: 2, mosi: [PA + 7, PB + 5] },
-		{ base: 0x40003800, irq: 36 + shift, tx: 5, rx: 4, mosi: [PB + 15] },
-	],
-	i2cs: [
-		{ base: 0x40005400, irq: 31 + shift, error: 32 + shift, tx: 6, rx: 7, sda: [PB + 7, PB + 9], scl: [PB + 6, PB + 8] },
-		{ base: 0x40005800, irq: 33 + shift, error: 34 + shift, tx: 4, rx: 5, sda: [PB + 11], scl: [PB + 10] },
-	],
-	remap: [
-		{ n: 1, shift: 6, mask: 3, pins: [['PA8', 'PA9', 'PA10', 'PA11', 'PB13', 'PB14', 'PB15'], ['PA8', 'PA9', 'PA10', 'PA11', 'PA7', 'PB0', 'PB1'], ['PA8', 'PA9', 'PA10', 'PA11', 'PB13', 'PB14', 'PB15'], ['PE9', 'PE11', 'PE13', 'PE14', 'PE8', 'PE10', 'PE12']] },
-		{ n: 2, shift: 8, mask: 3, pins: [['PA0', 'PA1', 'PA2', 'PA3'], ['PA15', 'PB3', 'PA2', 'PA3'], ['PA0', 'PA1', 'PB10', 'PB11'], ['PA15', 'PB3', 'PB10', 'PB11']] },
-		{ n: 3, shift: 10, mask: 3, pins: [['PA6', 'PA7', 'PB0', 'PB1'], ['PA6', 'PA7', 'PB0', 'PB1'], ['PB4', 'PB5', 'PB0', 'PB1'], ['PC6', 'PC7', 'PC8', 'PC9']] },
-		{ n: 4, shift: 12, mask: 1, pins: [['PB6', 'PB7', 'PB8', 'PB9'], ['PD12', 'PD13', 'PD14', 'PD15']] },
-	],
-});
+function f1(shift: number): Omit<Mcu32Spec, 'id' | 'label' | 'core' | 'flash' | 'ram'> {
+	return {
+		layout: 'f1',
+		hz: 8e6,
+		hsi: 8e6,
+		hse: 8e6,
+		ports: [0x40010800, 0x40010C00, 0x40011000, 0x40011400, 0x40011800],
+		exti: [6, 7, 8, 9, 10, 23, 23, 23, 23, 23, 40, 40, 40, 40, 40, 40].map(n => n + shift),
+		dma: span(11 + shift, 7),
+		adc: { irq: 18 + shift, bits: 12, pins: [...span(PA, 8), PB, PB + 1, ...span(PC, 6)] },
+		timers: [
+			{ n: 1, base: 0x40012C00, irq: 25 + shift, compare: 27 + shift, dma: [5, 2, 3, 6, 4] },
+			{ n: 2, base: 0x40000000, irq: 28 + shift, dma: [2, 5, 7, 1, 7] },
+			{ n: 3, base: 0x40000400, irq: 29 + shift, dma: [3, 6, 0, 2, 3] },
+			{ n: 4, base: 0x40000800, irq: 30 + shift, dma: [7, 1, 4, 5, 0] },
+		],
+		uarts: [
+			{ base: 0x40013800, irq: 37 + shift, tx: 4, rx: 5 },
+			{ base: 0x40004400, irq: 38 + shift, tx: 7, rx: 6 },
+			{ base: 0x40004800, irq: 39 + shift, tx: 2, rx: 3 },
+		],
+		spis: [
+			{ base: 0x40013000, irq: 35 + shift, tx: 3, rx: 2, mosi: [PA + 7, PB + 5] },
+			{ base: 0x40003800, irq: 36 + shift, tx: 5, rx: 4, mosi: [PB + 15] },
+		],
+		i2cs: [
+			{ base: 0x40005400, irq: 31 + shift, error: 32 + shift, tx: 6, rx: 7, sda: [PB + 7, PB + 9], scl: [PB + 6, PB + 8] },
+			{ base: 0x40005800, irq: 33 + shift, error: 34 + shift, tx: 4, rx: 5, sda: [PB + 11], scl: [PB + 10] },
+		],
+		remap: [
+			{ n: 1, shift: 6, mask: 3, pins: [['PA8', 'PA9', 'PA10', 'PA11', 'PB13', 'PB14', 'PB15'], ['PA8', 'PA9', 'PA10', 'PA11', 'PA7', 'PB0', 'PB1'], ['PA8', 'PA9', 'PA10', 'PA11', 'PB13', 'PB14', 'PB15'], ['PE9', 'PE11', 'PE13', 'PE14', 'PE8', 'PE10', 'PE12']] },
+			{ n: 2, shift: 8, mask: 3, pins: [['PA0', 'PA1', 'PA2', 'PA3'], ['PA15', 'PB3', 'PA2', 'PA3'], ['PA0', 'PA1', 'PB10', 'PB11'], ['PA15', 'PB3', 'PB10', 'PB11']] },
+			{ n: 3, shift: 10, mask: 3, pins: [['PA6', 'PA7', 'PB0', 'PB1'], ['PA6', 'PA7', 'PB0', 'PB1'], ['PB4', 'PB5', 'PB0', 'PB1'], ['PC6', 'PC7', 'PC8', 'PC9']] },
+			{ n: 4, shift: 12, mask: 1, pins: [['PB6', 'PB7', 'PB8', 'PB9'], ['PD12', 'PD13', 'PD14', 'PD15']] },
+		],
+	};
+}
 
 const g030: Omit<Mcu32Spec, 'id' | 'label' | 'flash'> = {
 	core: 'm0',

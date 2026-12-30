@@ -2,7 +2,7 @@ import type { Mcu32, SimEvent } from '../src';
 import { readFileSync } from 'node:fs';
 import * as lib from 'rp2040js';
 import { describe, expect, it } from 'vitest';
-import { createI2cDevices as createDevices, createCortexM3, createMcu32, createPinDevices, createRv32, createTft, MCU32, mcu32Of, readMcu32Firmware } from '../src';
+import { createCortexM3, createI2cDevices as createDevices, createMcu32, createPinDevices, createRv32, createTft, MCU32, mcu32Of, readMcu32Firmware } from '../src';
 
 const file = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
 const text = (s: string) => new TextEncoder().encode(s);
@@ -132,7 +132,7 @@ it('干等的时候不一条条地跑', () => {
 });
 
 it('按型号认芯片', () => {
-	const cases = { 'STM32F103C8T6': 'stm32f103', 'STM32F103CBT6': 'stm32f103xb', 'STM32F103C6T6': undefined, 'STM32F103VET6': undefined, 'STM32G030F6P6TR': 'stm32g030', 'STM32G030K8T6': 'stm32g030x8', 'STM32G030C8T6': 'stm32g030x8', 'CH32V203C8T6': 'ch32v203', 'CH32V203G6U6': 'ch32v203x6', 'CH32V003J4M6': 'ch32v003', 'CH32V307VCT6': undefined };
+	const cases = { STM32F103C8T6: 'stm32f103', STM32F103CBT6: 'stm32f103xb', STM32F103C6T6: undefined, STM32F103VET6: undefined, STM32G030F6P6TR: 'stm32g030', STM32G030K8T6: 'stm32g030x8', STM32G030C8T6: 'stm32g030x8', CH32V203C8T6: 'ch32v203', CH32V203G6U6: 'ch32v203x6', CH32V003J4M6: 'ch32v003', CH32V307VCT6: undefined };
 	expect(Object.fromEntries(Object.keys(cases).map(k => [k, mcu32Of(k)]))).toEqual(cases);
 });
 

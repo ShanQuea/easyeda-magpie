@@ -309,18 +309,24 @@ export function createCortexM3(bus: Bus, stop: (reason: string) => void, onReset
 	};
 	const writeSpecial = (which: number, value: number) => {
 		const psp = !ipsr && !!(control & 2);
-		if (which < 4)
+		if (which < 4) {
 			flags(value);
-		else if (which === 8 || which === 9)
+		}
+		else if (which === 8 || which === 9) {
 			(which === 9) === psp ? r[13] = value & ~3 : banked = value & ~3;
-		else if (which === 16)
+		}
+		else if (which === 16) {
 			primask = value & 1;
-		else if (which === 17)
+		}
+		else if (which === 17) {
 			basepri = value & 0xF0;
-		else if (which === 18 && value & 0xF0 && (!basepri || (value & 0xF0) < basepri))
+		}
+		else if (which === 18 && value & 0xF0 && (!basepri || (value & 0xF0) < basepri)) {
 			basepri = value & 0xF0;
-		else if (which === 19)
+		}
+		else if (which === 19) {
 			faultmask = value & 1;
+		}
 		else if (which === 20) {
 			const next = value & 3;
 			if (!ipsr && (next ^ control) & 2) {
