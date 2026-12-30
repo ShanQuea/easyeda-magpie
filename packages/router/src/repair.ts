@@ -90,6 +90,7 @@ const SHAVE_REACH = 0.6;
 export function shave(board: Board, task: RouteTask, plan: RoutingPlan, out: RouteOutput): { out: RouteOutput; check: RouteCheck } {
 	let best = { out, check: checkRouting(board, task, plan, out) };
 	const tried = new Set<string>();
+	const floor = Math.min(task.srj.minTraceWidth, board.rules?.track?.min ?? Infinity);
 	for (;;) {
 		const spot = (v: Violation) => `${v.nets.join('|')}@${v.x.toFixed(1)},${v.y.toFixed(1)}`;
 		const v = best.check.violations.find(v => !tried.has(spot(v)) && task.clearance - v.gap <= SHAVE_MAX);
@@ -99,7 +100,7 @@ export function shave(board: Board, task: RouteTask, plan: RoutingPlan, out: Rou
 		// 先削粗的那条，不行再削另一条
 		const widest = (net: string) => Math.max(0, ...best.out.tracks.filter(t => t.net === net && foot(t, v.x, v.y).d <= t.width / 2 + task.clearance).map(t => t.width));
 		for (const net of [...v.fresh].sort((a, b) => widest(b) - widest(a))) {
-			const next = { tracks: best.out.tracks.flatMap(t => (t.net === net ? trim(t, v, task) : [t])), vias: best.out.vias };
+			const next = { tracks: best.out.tracks.flatMap(t => (t.net === net ? trim(t, v, task, floor) : [t])), vias: best.out.vias };
 			const check = checkRouting(board, task, plan, next);
 			if (faults(check) < faults(best.check)) {
 				best = { out: next, check };
@@ -110,10 +111,10 @@ export function shave(board: Board, task: RouteTask, plan: RoutingPlan, out: Rou
 }
 
 /** 一段线在 v 旁边削窄，离得远的原样 */
-function trim(t: RouteOutput['tracks'][number], v: Violation, task: RouteTask): RouteOutput['tracks'] {
+function trim(t: RouteOutput['tracks'][number], v: Violation, task: RouteTask, floor: number): RouteOutput['tracks'] {
 	const cut = 2 * (task.clearance - v.gap + 2 * GAP_SPARE);
 	const { k, d } = foot(t, v.x, v.y);
-	if (d > t.width / 2 + task.clearance || t.width - cut < task.srj.minTraceWidth - 1e-9)
+	if (d > t.width / 2 + task.clearance || t.width - cut < floor - 1e-9)
 		return [t];
 	const at = (s: number) => ({ x: t.x1 + (t.x2 - t.x1) * s, y: t.y1 + (t.y2 - t.y1) * s });
 	const reach = (SHAVE_REACH + t.width / 2) / (Math.hypot(t.x2 - t.x1, t.y2 - t.y1) || 1);

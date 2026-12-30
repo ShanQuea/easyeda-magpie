@@ -312,6 +312,14 @@ describe('tools', () => {
 		expect(await tool('update_pcb').run(ctx, {})).toMatchObject({ applied: true });
 		expect(host.updates).toBe(1);
 		expect(ctx.workspace.pendingPartReplacements.size).toBe(0);
+
+		host.ask = async () => {
+			throw new Error('should not ask');
+		};
+		const c5 = (await ctx.workspace.current()).snapshot.components.find(c => c.ref === 'C5')!;
+		ctx.workspace.pendingPartReplacements.set('X99', { to: 'C1591', error: 'x' }).set('C5', { to: c5.lcsc!, error: 'x' });
+		expect(await tool('update_pcb').run(ctx, {})).toMatchObject({ applied: true });
+		expect(ctx.workspace.pendingPartReplacements.size).toBe(0);
 	});
 
 	it('get_net 列出网络上的引脚', async () => {
@@ -2189,6 +2197,19 @@ describe('请求出错自动重试', () => {
 	it('中转站挂了回一整页网页，只留状态码', async () => {
 		const page: Transport = async () => ({ status: 502, body: '<!DOCTYPE html>\n<html><title>Bad gateway</title></html>' });
 		await expect(createProvider({ provider: 'openai', apiKey: 'k', model: 'm' }, page).complete({ system: 's', messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], tools: [] })).rejects.toThrow(/^HTTP 502$/);
+	});
+
+	it('刚才还好好的钥匙突然说不认：再试试；一上来就不认，不试', async () => {
+		const events: string[] = [];
+		let n = 0;
+		const base = scripted([[{ type: 'tool_use', id: 'a', name: 'nope', input: {} }]]);
+		const provider = { ...base, async complete(req: CompletionRequest) {
+			if (++n === 2)
+				throw new LlmError('Authentication Fails', 401);
+			return base.complete(req);
+		} };
+		expect(await run(provider, events)).toBe('done');
+		expect(events).toEqual(['1:Authentication Fails']);
 	});
 
 	it('4xx 不重试，次数用完照样报错', async () => {

@@ -1,6 +1,6 @@
 import type { Component, ComponentKind } from '@jlc-magpie/model';
 import { describe, expect, it } from 'vitest';
-import { groupSheet } from '../src/sheet-groups';
+import { groupSheet, seatKey } from '../src/sheet-groups';
 
 function part(ref: string, kind: ComponentKind, pins: Record<string, string | undefined>, mpn?: string): Component {
 	return { ref, kind, ...mpn && { mpn }, partClass: 'unknown', inBom: true, params: {}, pins: Object.entries(pins).map(([name, net], i) => ({ number: String(i + 1), name, ...net && { net } })) } as Component;
@@ -83,6 +83,21 @@ describe('画好的图分组摆板', () => {
 		expect([...next.parts.values()].flat()).toHaveLength(more.length);
 	});
 
+	it('驱动芯片的大电容单独画一框，摆的时候还是跟着驱动芯片', () => {
+		const drive = part('U7', 'ic', { VM: 'VBUS', OUTA: 'PH_A', CP: 'CP', SOA: 'SOA', GND: 'GND' }, 'DRV8316');
+		const more = [...sheet, drive, cap('C30', 'VBUS'), cap('C31', 'VBUS'), cap('C32', '5V'), cap('C33', 'SOA'), cap('C34', 'VBUS')];
+		const home = (title: string, refs: string[]) => {
+			const next = groupSheet(more, [...blocks, { title: '5. 三相电机驱动', refs: ['U7'] }, { title, refs }]);
+			return (ref: string) => next.names.get([...next.parts].find(([, list]) => list.some(p => p.ref === ref))![0]);
+		};
+		for (const at of [home('5b. 母线电容', ['C30', 'C31', 'C32']), home('5. 三相电机驱动 (2)', ['C30', 'C31', 'C32']), home('滤波', ['C30', 'C31', 'C32', 'C33'])]) {
+			expect([at('C30'), at('C31')]).toEqual(['5. 三相电机驱动', '5. 三相电机驱动']);
+			// 驱动芯片不用 5V，这颗不归它
+			expect(at('C32')).not.toBe('5. 三相电机驱动');
+		}
+		expect(home('电源滤波', ['C30'])('C30')).toBe('电源滤波');
+	});
+
 	it('分几块画的灯串合成一整圈，按信号走的顺序，每颗带自己的电容', () => {
 		const strip = parts.get('strip')!;
 		expect(strip.filter(p => p.key === 'D1').map(p => p.ref)).toEqual(['LED2', 'LED1', 'LED3']);
@@ -91,6 +106,22 @@ describe('画好的图分组摆板', () => {
 
 	it('没框起来的电阻跟着它接的那个件走，只接电源和地的不乱认', () => {
 		expect(find('R9')).toBe(find('SW1'));
+	});
+
+	it('删一框再画，排号错开了，每个件的老位置还认得', () => {
+		const again = groupSheet(sheet, [...blocks.slice(1), blocks[0]!]);
+		const keys = (from: typeof parts, sheetBoard: boolean) => new Map([...from].flatMap(([id, list]) => list.map(p => [seatKey(id, p, sheetBoard), p.ref] as const)));
+		const [was, now] = [keys(parts, true), keys(again.parts, true)];
+		expect(now.size).toBe(sheet.length);
+		for (const [key, ref] of now)
+			expect(was.get(key)).toBe(ref);
+	});
+
+	it('磁编码器认得出来：圆板没说放哪，也知道它该在正中', () => {
+		const got = groupSheet(sheet, blocks);
+		expect(got.parts.get(got.axis!)!.some(p => p.ref === 'U3')).toBe(true);
+		// 两颗就不替用户猜了
+		expect(groupSheet([...sheet, part('U13', 'ic', { VCC: '3V3', SDA: 'SDA', SCL: 'SCL', GND: 'GND' }, 'AS5600')], blocks).axis).toBeUndefined();
 	});
 
 	it('一个框都没有的图也能分：每颗芯片、每个插座各成一组', () => {

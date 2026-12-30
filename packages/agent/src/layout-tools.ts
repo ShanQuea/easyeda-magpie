@@ -56,6 +56,14 @@ export const layoutTools: Tool[] = [
 		input: { type: 'object', properties: { force: { type: 'boolean', description: 'Go ahead despite non-fatal schematic DRC errors you have checked' } } },
 		write: true,
 		async run(ctx, input) {
+			if (ctx.workspace.pendingPartReplacements.size) {
+				const onSheet = new Map((await ctx.workspace.current()).snapshot.components.map(c => [c.ref, c]));
+				for (const [ref, failure] of [...ctx.workspace.pendingPartReplacements]) {
+					const now = onSheet.get(ref);
+					if (!now || now.lcsc === failure.to)
+						ctx.workspace.pendingPartReplacements.delete(ref);
+				}
+			}
 			const pending = [...ctx.workspace.pendingPartReplacements];
 			if (pending.length) {
 				const zh = ctx.locale === 'zh';
@@ -93,7 +101,8 @@ export const layoutTools: Tool[] = [
 			const result = await draw(ctx, 'updatePcb', [line], async () => {
 				({ parts } = await ctx.workspace.host.updatePcb!());
 			});
-			return result.applied ? { partsOnPcb: parts, ...result, ...drc && !drc.passed && { schematicDrc: drc } } : result;
+			const next = ctx.workspace.made && 'New parts now lie beside the board. Do not place them by hand: call make_board again with the same arguments; it keeps everything already placed, finds room for the new parts and routes the board.';
+			return result.applied ? { partsOnPcb: parts, ...result, ...drc && !drc.passed && { schematicDrc: drc }, ...next && { next } } : result;
 		},
 	},
 	{

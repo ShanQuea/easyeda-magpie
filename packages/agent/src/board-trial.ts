@@ -1,7 +1,7 @@
 import type { Pt } from '@jlc-magpie/bricks';
 import type { PlanOverride } from '@jlc-magpie/core';
 import type { Board, CopperLayer, Snapshot } from '@jlc-magpie/model';
-import type { RouteOutput, RouteStrategy } from '@jlc-magpie/router/post';
+import type { RouteOutput, RouteStrategy, RouteTask } from '@jlc-magpie/router/post';
 import type { PlaceRequest } from './board-view';
 import type { BrickLayout, BrickParts, BrickRoles } from './brick-layout';
 import type { ToolContext } from './tools';
@@ -77,6 +77,8 @@ export function coolingVias(board: Board, routing: PlanOverride[]): Board['vias'
 	for (const c of board.components) {
 		if (c.pads.length < CHIP_PADS)
 			continue;
+		if (board.outline && (c.x < board.outline[0] || c.y < board.outline[1] || c.x > board.outline[2] || c.y > board.outline[3]))
+			continue;
 		const hot = c.pads.some(p => (currents.get(p.net ?? '') ?? 0) >= HOT_AMPS);
 		for (const p of c.pads) {
 			if (p.layer === 'all' || !/^[ADP]?GND$/i.test(p.net ?? '') || Math.min(p.width, p.height) < HOT_PAD || (!hot && !ringed(c.pads, p)))
@@ -142,22 +144,94 @@ export function blockersOf(board: Board | undefined, nets: string[], reach: numb
 	return wiresAround(board, [...pads, ...near], reach).filter(net => !nets.includes(net) && !isEarth(net) && !spread(net)).slice(0, 12);
 }
 
+export interface Race { signal: AbortSignal; hold: (left: number) => Promise<void> }
+
+export function raceTrials<T>(list: T[], atOnce: number, tryOut: (at: T, race: Race) => Promise<Trial | undefined>): Promise<{ at: T; trial?: Trial }> {
+	const stop = new AbortController();
+	const { signal } = stop;
+	const todo = [...list];
+	const held: Array<{ left: number; go: () => void }> = [];
+	const bad = ({ score }: Trial) => score.open.length + score.tooClose;
+	let best: { at: T; trial: Trial } | undefined;
+	let busy = 0;
+	return new Promise((resolve) => {
+		const next = () => {
+			if (signal.aborted)
+				return;
+			while (busy < atOnce && todo.length)
+				start(todo.shift()!);
+			if (busy)
+				return;
+			const closest = best ? undefined : held.sort((a, b) => a.left - b.left).shift();
+			if (closest) {
+				busy++;
+				return closest.go();
+			}
+			stop.abort();
+			resolve(best ?? { at: list[0]! });
+		};
+		const hold = async (left: number) => {
+			if (!left)
+				return;
+			await new Promise<void>((go, no) => {
+				signal.addEventListener('abort', () => no(new Error('stopped')), { once: true });
+				held.push({ left, go });
+				busy--;
+				next();
+			});
+		};
+		function start(at: T) {
+			busy++;
+			void tryOut(at, { signal, hold }).catch(() => undefined).then((trial) => {
+				if (signal.aborted)
+					return;
+				if (trial && (!best || bad(trial) < bad(best.trial)))
+					best = { at, trial };
+				if (trial && routesClean(trial.score)) {
+					stop.abort();
+					return resolve({ at, trial });
+				}
+				busy--;
+				next();
+			});
+		}
+		next();
+	});
+}
+
 export interface Trial {
 	score: RouteScore;
 	out: RouteOutput;
 	nets: string[];
 	/** 试的时候零件摆在哪 */
 	board: Board;
+	kept?: boolean;
 }
 
-export async function trialRoute(ctx: ToolContext, snapshot: Snapshot, layout: BrickLayout, outline: Pt[]): Promise<Trial | undefined> {
-	if (!ctx.workspace.host.route || !snapshot.board)
+function sideBySide(ctx: ToolContext, race: Race, leftOf: (out: RouteOutput) => number): ToolContext {
+	const { workspace } = ctx;
+	const { host } = workspace;
+	let first = true;
+	const route = async (task: RouteTask) => {
+		const result = await host.route!(task, { beside: true, signal: race.signal });
+		if (first && result.out)
+			await race.hold(leftOf(result.out));
+		first = false;
+		return result;
+	};
+	const own: typeof host = Object.create(host, { route: { value: route } });
+	return { ...ctx, workspace: Object.create(workspace, { host: { value: own } }) };
+}
+
+export async function trialRoute(from: ToolContext, snapshot: Snapshot, layout: BrickLayout, outline: Pt[], race?: Race): Promise<Trial | undefined> {
+	if (!from.workspace.host.route || !snapshot.board)
 		return undefined;
 	const bare = boardWith(snapshot.board, layout, outline);
-	const routing = ctx.workspace.routing.filter(o => o.current);
+	const routing = from.workspace.routing.filter(o => o.current);
 	const board = { ...bare, vias: coolingVias(bare, routing) };
-	const plan = routingPlan(createAnalysisContext({ ...snapshot, board }, resolveConfig(ctx.workspace.effectiveConfig())), routing);
+	const plan = routingPlan(createAnalysisContext({ ...snapshot, board }, resolveConfig(from.workspace.effectiveConfig())), routing);
 	const task = buildRouteTask(board, plan, { stitch: 'none', strategy: { nets: layerRules(board, routing), keepouts: [...layout.keepouts.map(box => ({ box })), ...layout.quiet ?? []] } });
+	const ctx = race ? sideBySide(from, race, out => checkRouting(board, task, plan, out).open.length) : from;
 	const { done, ...failed } = await routeAndRepair(ctx, board, plan, task, true);
 	if (!done)
 		throw new Error(`trial routing: ${'error' in failed ? failed.error : 'no result'}`);
@@ -184,7 +258,7 @@ export function keepCopper(board: Board, layout: Pick<BrickLayout, 'requests'>, 
 		tracks: board.tracks.map(({ id: _id, ...t }) => ({ ...t, x1: t.x1 - x, y1: t.y1 - y, x2: t.x2 - x, y2: t.y2 - y })),
 		vias: board.vias.map(v => ({ ...v, x: v.x - x, y: v.y - y })),
 	};
-	return { score: copperScore(board), out, nets: [...new Set([...board.tracks, ...board.vias].flatMap(t => t.net ?? []))], board: boardWith(board, layout, outline) };
+	return { score: copperScore(board), out, nets: [...new Set([...board.tracks, ...board.vias].flatMap(t => t.net ?? []))], board: boardWith(board, layout, outline), kept: true };
 }
 
 export function carryOver(trial: Trial, live: Board): RouteOutput | undefined {

@@ -1,4 +1,5 @@
 import type { Brick, BrickCategory, DesignInput, DesignPlan, PlanProblem, Port, SheetBlock } from '@jlc-magpie/bricks';
+import type { Snapshot } from '@jlc-magpie/model';
 import type { BlockDraft } from './host';
 import type { Tool, ToolContext } from './tools';
 import type { Workspace } from './workspace';
@@ -269,6 +270,43 @@ export function forgetBrick(workspace: Workspace, instance: string): void {
 	drawnRefs.get(workspace)?.delete(instance);
 }
 
+interface Seat { instance: string; /** 图上挂得出名字的网络 */ named: Set<string>; parts: Array<{ key: string; unit?: number; lcsc: string; nets: Record<string, string> }> }
+
+const refNumber = (ref: string) => Number(/\d+$/.exec(ref)?.[0] ?? 0);
+
+export function seatParts(seats: Seat[], components: Snapshot['components'], before: Map<string, DrawnPart[]> = new Map()): { map: Map<string, DrawnPart[]>; free: string[] } {
+	const free = new Map(components.map(c => [c.ref, c]));
+	const map = new Map<string, DrawnPart[]>();
+	for (const { instance, named, parts } of seats) {
+		const mine: DrawnPart[] = [];
+		for (const { key, unit, lcsc, nets } of parts) {
+			const last = before.get(instance)?.find(d => d.key === key && d.unit === unit)?.ref;
+			const fits = [...free.values()].flatMap((c) => {
+				if (c.lcsc !== lcsc)
+					return [];
+				let exact = 0;
+				for (const [pin, net] of Object.entries(nets)) {
+					const pins = c.pins.filter(p => p.number === pin || p.name.trim().toLowerCase() === pin.toLowerCase());
+					if (!pins.length || !pins.every(p => (named.has(net) ? p.net === net : !!p.net && !named.has(p.net))))
+						return [];
+					exact += pins.every(p => p.net === net) ? 1 : 0;
+				}
+				return [{ ref: c.ref, exact }];
+			});
+			const [found] = fits.sort((a, b) => b.exact - a.exact || Number(b.ref === last) - Number(a.ref === last) || refNumber(a.ref) - refNumber(b.ref));
+			if (!found)
+				break;
+			free.delete(found.ref);
+			mine.push({ key, ...unit !== undefined && { unit }, ref: found.ref, lcsc });
+		}
+		if (mine.length === parts.length)
+			map.set(instance, mine);
+		else
+			mine.forEach(p => free.set(p.ref, components.find(c => c.ref === p.ref)!));
+	}
+	return { map, free: [...free.keys()] };
+}
+
 export async function adoptDrawn(ctx: ToolContext, design: DesignInput): Promise<string[]> {
 	const { workspace } = ctx;
 	const { snapshot } = await workspace.current();
@@ -278,30 +316,15 @@ export async function adoptDrawn(ctx: ToolContext, design: DesignInput): Promise
 	const plan = planDesign(design, id => library.get(id), workspace.brickPins);
 	adoptRailNames(plan, snapshot.components.flatMap(c => c.pins.flatMap(p => p.net ? [p.net] : [])));
 	const tables = await pinTables(ctx, plan.sheets.flatMap(s => s.parts.map(p => p.lcsc)));
-	const free = new Map(snapshot.components.map(c => [c.ref, c]));
-	const map = new Map<string, DrawnPart[]>();
-	for (const sheet of plan.sheets) {
-		const named = new Set([...sheet.interfaces, ...plan.rails.map(r => r.net), 'GND']);
-		const mine: DrawnPart[] = [];
-		for (const [i, part] of toDraft(sheet, tables, []).parts.entries()) {
-			const found = [...free.values()].find(c => c.lcsc === part.lcsc && Object.entries(part.nets).every(([pin, net]) => {
-				const pins = c.pins.filter(p => p.number === pin || p.name.trim().toLowerCase() === pin.toLowerCase());
-				return pins.length > 0 && pins.every(p => (named.has(net) ? p.net === net : !!p.net && !named.has(p.net)));
-			}));
-			if (!found)
-				break;
-			free.delete(found.ref);
-			const { key, unit } = sheet.parts[i]!;
-			mine.push({ key, ...unit !== undefined && { unit }, ref: found.ref, lcsc: part.lcsc });
-		}
-		if (mine.length === sheet.parts.length)
-			map.set(sheet.instance, mine);
-		else
-			mine.forEach(p => free.set(p.ref, snapshot.components.find(c => c.ref === p.ref)!));
-	}
-	if (!free.size)
+	const seats = plan.sheets.map((sheet): Seat => ({
+		instance: sheet.instance,
+		named: new Set([...sheet.interfaces, ...plan.rails.map(r => r.net), 'GND']),
+		parts: toDraft(sheet, tables, []).parts.map(({ lcsc, nets }, i) => ({ key: sheet.parts[i]!.key, unit: sheet.parts[i]!.unit, lcsc, nets })),
+	}));
+	const { map, free } = seatParts(seats, snapshot.components, brickRefs(workspace));
+	if (!free.length)
 		drawnRefs.set(workspace, map);
-	return [...free.keys()];
+	return free;
 }
 
 export interface CircuitDiff {

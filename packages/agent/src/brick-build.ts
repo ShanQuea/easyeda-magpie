@@ -3,24 +3,24 @@ import type { AnalysisContext } from '@jlc-magpie/core';
 import type { Board } from '@jlc-magpie/model';
 import type { RouteScore, Trial } from './board-trial';
 import type { PlaceRequest } from './board-view';
-import type { BrickLayout, BrickLayoutOptions, BrickParts, BrickRoles, PlaceWish, Spot, TextSpot } from './brick-layout';
+import type { BrickLayout, BrickLayoutOptions, BrickParts, BrickRoles, PlaceWish, Spot } from './brick-layout';
 import type { DrcResult } from './host';
 import type { Tool, ToolContext } from './tools';
 import type { Workspace } from './workspace';
 import { bbox, planDesign, PRESET_SHAPES } from '@jlc-magpie/bricks';
 import { routingPlan } from '@jlc-magpie/core';
-import { blockersOf, boardWith, carryOver, coolingVias, copperScore, costOf, describePlaces, FEW_LEFT, HOT_AMPS, isEarth, keepCopper, layerRules, leadOf, placedNow, routesClean, trialRoute } from './board-trial';
-import { estimateSize, growLayout, layoutBricks, rolesOf, SPOTS } from './brick-layout';
+import { blockersOf, boardWith, carryOver, coolingVias, copperScore, costOf, describePlaces, FEW_LEFT, HOT_AMPS, isEarth, keepCopper, layerRules, leadOf, placedNow, raceTrials, routesClean, trialRoute } from './board-trial';
+import { estimateSize, growLayout, layoutChoices, rolesOf, SPOTS } from './brick-layout';
 import { libraryOf } from './brick-library';
 import { adoptDrawn, brickRefs, brickTools, compareCircuit, designSchema, forgetBrick, lang, matchBrickRefs, parseDesign, settleKnown } from './brick-tools';
 import { proveOnBoard } from './brick-vet';
 import { applyPlacement, layoutTools } from './layout-tools';
 import { WithImages } from './llm';
-import { measureTools } from './measure-tools';
+import { measureTools, sameCircuit } from './measure-tools';
 import { routeTools } from './route-tools';
 import { existingConnectivity, routingBoardKey } from './routing-diagnostics';
 import { boardShape, currentShape, previewShape, shapeTools } from './shape-tools';
-import { groupSheet } from './sheet-groups';
+import { groupSheet, seatKey } from './sheet-groups';
 import { tools } from './tools';
 
 export type BuildStage = 'circuit' | 'pcb' | 'place' | 'trial' | 'outline' | 'text' | 'route' | 'check';
@@ -68,7 +68,7 @@ export interface BoardBuilt {
 }
 
 type Stages = (stage: BuildStage, state: 'active' | 'done') => void;
-interface Arranged { layout: BrickLayout; outline: Pt[]; /** 板框和现在一样，不用重画 */ same?: boolean }
+interface Arranged { layout: BrickLayout; outline: Pt[]; /** 板框和现在一样，不用重画 */ same?: boolean; others?: BrickLayout[] }
 
 export class BoardBuildError extends Error {
 	override name = 'BoardBuildError';
@@ -138,12 +138,20 @@ async function syncCircuit(ctx: ToolContext, design: DesignInput): Promise<strin
 	return [...new Set([...diff.remove, ...diff.draw, ...diff.pins.map(p => p.instance)])];
 }
 
+export function wipeBox(board: Board): [number, number, number, number] {
+	const [x, y, right, top] = board.outline!;
+	const xs = [...board.tracks.flatMap(t => [t.x1, t.x2]), ...board.vias.map(v => v.x)].map(v => v - x);
+	const ys = [...board.tracks.flatMap(t => [t.y1, t.y2]), ...board.vias.map(v => v.y)].map(v => v - y);
+	const far = (list: number[], from: number, pick: (a: number, b: number) => number) => list.reduce((a, b) => pick(a, b), from);
+	return [far(xs, 0, Math.min) - 5, far(ys, 0, Math.min) - 5, far(xs, right - x, Math.max) + 5, far(ys, top - y, Math.max) + 5];
+}
+
 async function wipe(ctx: ToolContext): Promise<void> {
 	const { workspace } = ctx;
 	const board = workspace.snapshot?.board;
 	if (!board?.outline)
 		return;
-	const box = [-5, -5, board.outline[2] - board.outline[0] + 5, board.outline[3] - board.outline[1] + 5];
+	const box = wipeBox(board);
 	const used = board.tracks.length > 0 || board.vias.length > 0;
 	if (used)
 		await must(ctx, 'outline', 'delete_copper', { box });
@@ -187,8 +195,9 @@ async function setLayers(ctx: ToolContext, layers: 2 | 4): Promise<void> {
 	await workspace.refresh({ pcbOnly: true });
 }
 
-function planCurrents(ctx: ToolContext, currents: Record<string, number>): void {
+function planCurrents(ctx: ToolContext, currents: Record<string, number>, said: boolean): void {
 	const { workspace } = ctx;
+	workspace.currents = said ? currents : undefined;
 	workspace.routing = [
 		...workspace.routing.filter(o => !o.current),
 		...Object.entries(currents).map(([net, current]) => ({ net, current })),
@@ -296,6 +305,41 @@ export function openPads(drc: DrcResult | undefined): Array<{ pad: string; net: 
 
 const REHEARSE_PARTS = 60;
 const REHEARSALS = 4;
+/** 每个大小除了最好的那种摆法，再备几种 */
+const SPARES = 5;
+
+/** 板名、署名印上去 */
+async function printWords(ctx: ToolContext, spec: BoardSpec, layout: BrickLayout, warnings: string[]): Promise<void> {
+	for (const [text, at] of [[spec.title, layout.title], [spec.author, layout.small]] as const) {
+		if (!text)
+			continue;
+		if (!at) {
+			warnings.push(`text: no room for "${text}"`);
+			continue;
+		}
+		const printed = await call(ctx, 'text', 'add_silkscreen_image', { text, x: at.x, y: at.y, width: at.width }).catch(error => ({ applied: false, reason: (error as Error).message }));
+		if (printed.applied === false || printed.placed === false)
+			warnings.push(`text: ${printed.reason ?? printed.warning}`);
+		else
+			await sweepSameWords(ctx.workspace);
+	}
+}
+
+export function onlyWordsChanged(a: BoardSpec, b: BoardSpec | undefined): boolean {
+	const plain = (spec: BoardSpec) => JSON.stringify({ ...spec, title: undefined, author: undefined, spots: undefined }, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v));
+	return !!b && (a.title !== b.title || a.author !== b.author) && plain(a) === plain(b);
+}
+
+/** 零件一个没动、接线没变、线也都还在 */
+function untouched(before: Board | undefined, now: Board, requests: PlaceRequest[]): boolean {
+	if (!before?.tracks.length || now.tracks.length !== before.tracks.length || now.vias.length !== before.vias.length || !sameCircuit(before, now))
+		return false;
+	const was = placedNow(before);
+	return requests.every((r) => {
+		const at = was.get(r.ref);
+		return !!at && Math.hypot(at.x - r.x, at.y - r.y) < 0.02 && ((at.angle ?? 0) - (r.angle ?? 0)) % 360 === 0;
+	});
+}
 
 async function layDown(ctx: ToolContext, spec: BoardSpec, done: Arranged, rounds: number, step: <T>(stage: BuildStage, run: () => Promise<T>) => Promise<T>, warnings: string[], trial?: Trial): Promise<DrcResult | undefined> {
 	const { workspace } = ctx;
@@ -312,23 +356,7 @@ async function layDown(ctx: ToolContext, spec: BoardSpec, done: Arranged, rounds
 		for (const box of done.layout.keepouts)
 			await call(ctx, 'outline', 'add_keepout', { box, forbid: ['pour', 'tracks'] }).catch(error => warnings.push(`antenna: ${(error as Error).message}`));
 	});
-	const print = async (text: string | undefined, at: TextSpot | undefined) => {
-		if (!text)
-			return;
-		if (!at) {
-			warnings.push(`text: no room for "${text}"`);
-			return;
-		}
-		const printed = await call(ctx, 'text', 'add_silkscreen_image', { text, x: at.x, y: at.y, width: at.width }).catch(error => ({ applied: false, reason: (error as Error).message }));
-		if (printed.applied === false || printed.placed === false)
-			warnings.push(`text: ${printed.reason ?? printed.warning}`);
-		else
-			await sweepSameWords(workspace);
-	};
-	await step('text', async () => {
-		await print(spec.title, done.layout.title);
-		await print(spec.author, done.layout.small);
-	});
+	await step('text', () => printWords(ctx, spec, done.layout, warnings));
 	return await step('route', async () => {
 		// 铺地、布线、查错，没过就全拆了再来
 		let drc: DrcResult | undefined;
@@ -343,12 +371,15 @@ async function layDown(ctx: ToolContext, spec: BoardSpec, done: Arranged, rounds
 				await call(ctx, 'route', 'delete_copper', { nets: ['GND'] }).catch(() => undefined);
 				await call(ctx, 'route', 'pour_ground');
 			}
-			if (!around.length)
+			const back = !round && trial?.kept;
+			if (!around.length && !back)
 				await coolDown(ctx, warnings);
 			if (!round && trial)
 				await workspace.refresh({ pcbOnly: true });
 			const live = workspace.snapshot?.board;
 			const ready = !round && trial && live ? carryOver(trial, live) : undefined;
+			if (back && !ready)
+				await coolDown(ctx, warnings);
 			if (ready) {
 				workspace.routed = { out: ready, remove: [], nets: trial!.nets, boardKey: routingBoardKey(live!) };
 			}
@@ -371,9 +402,12 @@ async function layDown(ctx: ToolContext, spec: BoardSpec, done: Arranged, rounds
 					missing = left;
 				}
 			}
-			await call(ctx, 'route', 'check_ground', { stitch: true }).catch(error => warnings.push(`ground: ${(error as Error).message}`));
+			if (!back || !ready)
+				await call(ctx, 'route', 'check_ground', { stitch: true }).catch(error => warnings.push(`ground: ${(error as Error).message}`));
 			await workspace.refresh({ pcbOnly: true });
 			drc = await call(ctx, 'route', 'run_drc');
+			if (back && ready)
+				break;
 			if (drc?.passed || insideFootprints(drc).length)
 				break;
 			// 就地修过一次还不行，下一轮才整板重来
@@ -381,6 +415,8 @@ async function layDown(ctx: ToolContext, spec: BoardSpec, done: Arranged, rounds
 			if (stuck.length)
 				rounds++;
 		}
+		if (insideFootprints(drc).length)
+			workspace.good = workspace.snapshot?.board;
 		return drc;
 	});
 }
@@ -406,7 +442,8 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 	const { roles, plan } = await rolesFor(ctx, spec);
 	if (spec.sheet) {
 		const named = await spotsOnSheet(ctx, spec.spots ?? {});
-		const { centre } = await sheetOf(ctx);
+		const { centre: titled, axis } = await sheetOf(ctx);
+		const centre = titled ?? (spec.shape === 'circle' ? axis : undefined);
 		spec.spots = { ...centre && !(centre in named) && !Object.values(named).includes('center') && { [centre]: 'center' }, ...named };
 	}
 	const ids = new Set(roles.keys());
@@ -419,14 +456,14 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 	const last = lastSpec(ctx);
 	const keeps = !spec.arrange && !!last && (last.shape ?? 'rounded-rect') === shape && last.image === spec.image
 		&& last.width === spec.width && last.height === spec.height && last.lights === spec.lights;
-	/** 位号重画会变，按 积木+零件 记 */
 	const was = new Map<string, PlaceRequest>();
 	if (keeps)
 		await workspace.current().catch(() => undefined);
+	const before = workspace.snapshot?.board;
 	if (keeps && workspace.snapshot?.board?.outline) {
 		const now = placedNow(workspace.snapshot.board);
 		for (const [id, parts] of partsOnBoard(ctx, roles, spec))
-			parts.forEach(p => now.has(p.ref) && was.set(`${id} ${p.key} ${p.unit ?? ''}`, now.get(p.ref)!));
+			parts.forEach(p => now.has(p.ref) && was.set(seatKey(id, p, !!spec.sheet), now.get(p.ref)!));
 	}
 
 	const redrawn = await step('circuit', async () => (spec.sheet ? [] : syncCircuit(ctx, spec.design)));
@@ -435,9 +472,11 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 	await step('pcb', async () => {
 		await must(ctx, 'pcb', 'update_pcb');
 		await workspace.refresh();
+		if (!spec.sheet)
+			await adoptDrawn(ctx, spec.design);
 		await setLayers(ctx, spec.layers!);
 	});
-	planCurrents(ctx, plan.currents);
+	planCurrents(ctx, plan.currents, !!spec.sheet);
 
 	let scale = 1;
 	const amend = async (): Promise<Arranged | undefined> => {
@@ -450,7 +489,7 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 		const hold = new Map<string, PlaceRequest>();
 		for (const [id, list] of parts) {
 			for (const p of list) {
-				const at = was.get(`${id} ${p.key} ${p.unit ?? ''}`);
+				const at = was.get(seatKey(id, p, !!spec.sheet));
 				if (at)
 					hold.set(p.ref, { ...at, ref: p.ref });
 			}
@@ -499,9 +538,12 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 		for (; ; scale *= 1.06) {
 			await previewShape({ ...ctx, vision: false }, { shape, width: start[0] * scale, ...start[1] && { height: start[1] * scale }, ...spec.image && { image: spec.image }, ...!shaped && !spec.arrange && { cornerRadius: 3 } }, undefined, 3);
 			const outline = currentShape(workspace) as Pt[];
-			const layout = spec.arrange?.(outline) ?? layoutBricks(board, parts, roles, outline, { ...layoutOptions(ctx, spec), ...roomier && { gap: 1.1 } });
-			if (!layout.unplaced.length && (layout.title || !spec.title))
-				return { layout, outline };
+			const choices = spec.arrange ? [spec.arrange(outline)] : await layoutChoices(board, parts, roles, outline, { ...layoutOptions(ctx, spec), ...roomier && { gap: 1.1 } });
+			const fits = choices.filter(l => !l.unplaced.length && (l.title || !spec.title));
+			const layout = choices[0]!;
+			if (fits.length) {
+				return { layout: fits[0]!, outline, others: fits.slice(1, 1 + SPARES) };
+			}
 			if (spec.fixed || scale > 1.9) {
 				const [, , w, h] = bbox(outline);
 				throw new BoardBuildError('place', `no room for ${layout.unplaced.join(', ') || 'the words'} on ${w.toFixed(0)} × ${h.toFixed(0)} mm`);
@@ -509,35 +551,66 @@ export async function buildBoard(ctx: ToolContext, asked: BoardSpec, onStage?: S
 		}
 	};
 
-	const rehearse = (from: Arranged) => rehearseSizes(from, at => trialRoute(ctx, workspace.snapshot!, at.layout, at.outline).catch(() => undefined), spec.fixed
-		? undefined
-		: async (at, { score }) => {
-			const [, , w, h] = bbox(at.outline);
-			warnings.push(`tight: a trial on ${w.toFixed(0)} × ${h.toFixed(0)} mm left ${score.open.join(', ') || `${score.tooClose} wires too close`}, so the board was made a little larger`);
-			scale *= 1.07;
-			return await arrange(false);
-		});
+	const rehearse = async (from: Arranged): Promise<{ done: Arranged; trial?: Trial }> => {
+		const won = new Map<Arranged, Arranged>();
+		const tryOut = async (at: Arranged) => {
+			const all = [at, ...(at.others ?? []).map((layout): Arranged => ({ ...at, layout }))];
+			const best = await raceTrials(all, workspace.host.routesAtOnce?.() ?? 1, (a, race) => trialRoute(ctx, workspace.snapshot!, a.layout, a.outline, all.length > 1 ? race : undefined));
+			won.set(at, best.at);
+			return best.trial;
+		};
+		const { done, trial } = await rehearseSizes(from, tryOut, spec.fixed
+			? undefined
+			: async (at, { score }) => {
+				const [, , w, h] = bbox(at.outline);
+				warnings.push(`tight: a trial on ${w.toFixed(0)} × ${h.toFixed(0)} mm left ${score.open.join(', ') || `${score.tooClose} wires too close`}, so the board was made a little larger`);
+				scale *= 1.07;
+				return await arrange(false);
+			});
+		return { done: won.get(done) ?? done, ...trial && { trial } };
+	};
 
 	let drc: DrcResult | undefined;
 	let done: Arranged;
 	let kept = false;
 	const tries = spec.fixed || spec.arrange ? 1 : 2;
-	for (let attempt = 0; ; attempt++) {
+	const afresh = 'tight: the changed board did not route cleanly with the old positions, so it was laid out afresh';
+	let fresh = 0;
+	for (let turn = 0; ; turn++) {
 		done = await step('place', async () => {
-			const amended = attempt ? undefined : await amend();
+			const amended = turn ? undefined : await amend();
 			kept = !!amended;
 			if (!amended)
 				scale = 1;
-			return amended ?? await arrange(attempt > 0);
+			return amended ?? await arrange(fresh++ > 0);
 		});
+		if (kept && done.same && workspace.prints.length && workspace.host.deleteImages && onlyWordsChanged(spec, last) && untouched(before, workspace.snapshot!.board!, done.layout.requests)) {
+			await step('text', async () => {
+				await workspace.host.deleteImages!(workspace.prints);
+				workspace.prints = [];
+				await printWords(ctx, spec, done.layout, warnings);
+			});
+			drc = await step('route', () => call(ctx, 'route', 'run_drc'));
+			break;
+		}
 		let trial: Trial | undefined;
-		if (!kept && !spec.arrange && done.layout.requests.length >= REHEARSE_PARTS && workspace.host.route)
-			({ done, trial } = await step('trial', () => rehearse(done)));
-		const final = attempt + 1 >= tries;
+		if (!spec.arrange && done.layout.requests.length >= REHEARSE_PARTS && workspace.host.route) {
+			if (kept) {
+				trial = await step('trial', () => trialRoute(ctx, workspace.snapshot!, done.layout, done.outline));
+				if (trial && !routesClean(trial.score)) {
+					warnings.push(afresh);
+					continue;
+				}
+			}
+			else {
+				({ done, trial } = await step('trial', () => rehearse(done)));
+			}
+		}
+		const final = fresh >= tries;
 		drc = await layDown(ctx, spec, done, final ? 3 : 2, step, warnings, trial);
 		if (drc?.passed || insideFootprints(drc).length || final)
 			break;
-		warnings.push(kept ? 'tight: the changed board did not route cleanly with the old positions, so it was laid out afresh' : 'tight: the first layout did not route cleanly, so the board was made about 10% larger and laid out again');
+		warnings.push(kept ? afresh : 'tight: the first layout did not route cleanly, so the board was made about 10% larger and laid out again');
 	}
 	await finishUp(ctx, spec, step, warnings);
 	remember(ctx, spec, done);
@@ -805,12 +878,55 @@ function readMoves(parts: BrickParts, value: unknown, board: Board): { wishes: P
 	return { wishes, title };
 }
 
+async function goBack(ctx: ToolContext, spec: BoardSpec, onStage?: Stages): Promise<unknown> {
+	const { workspace } = ctx;
+	const zh = lang(ctx) === 'zh';
+	const { good } = workspace;
+	if (!good?.outline)
+		return { applied: false, reason: 'No version of this board has passed the checks since it was opened.' };
+	await workspace.refresh();
+	const board = workspace.snapshot!.board;
+	if (!sameCircuit(good, board))
+		return { applied: false, reason: 'The circuit has changed since that version, so its wires no longer fit. Call make_board again.' };
+	const outline = boardShape(ctx, good);
+	const [now, then] = [boardShape(ctx, board!), outline].map(bbox);
+	if (now!.some((v, i) => Math.abs(v - then![i]!) > 0.05))
+		return { applied: false, reason: 'The outline has changed since that version. Call make_board again.' };
+	if (!workspace.batchApproved && !await workspace.host.confirm([zh ? '退回上一版检查全过的板子' : 'Go back to the last version that passed every check']))
+		return { applied: false, reason: 'User declined' };
+	const before = workspace.batchApproved;
+	workspace.batchApproved = true;
+	try {
+		const step = stepper((stage, state) => {
+			if (state === 'active')
+				ctx.onProgress?.(SAY[stage][zh ? 0 : 1]);
+			onStage?.(stage, state);
+		}, ctx.signal);
+		const had = new Set(good.pours.map(p => p.net));
+		const extra = [...new Set(board!.pours.flatMap(p => (p.net && !isEarth(p.net) && !had.has(p.net) ? [p.net] : [])))];
+		if (extra.length)
+			await workspace.host.deleteCopper?.({ nets: extra, tracks: false, vias: false, pours: true });
+		const requests = [...placedNow(good).values()];
+		const warnings: string[] = [];
+		const done: Arranged = { layout: { ...workspace.made!.layout, requests, unplaced: [] }, outline, same: true };
+		const drc = await layDown(ctx, spec, done, 3, step, warnings, keepCopper(good, { requests }, outline));
+		await finishUp(ctx, spec, step, warnings);
+		const built = report(ctx, done, { drc, warnings, redrawn: [], scale: 1 });
+		return { applied: true, clean: built.clean, ...!built.clean && { drc }, size: `${built.size[0]} × ${built.size[1]} mm`, ...built.route, ...warnings.length && { warnings } };
+	}
+	finally {
+		workspace.batchApproved = before;
+	}
+}
+
 export async function adjustBoard(ctx: ToolContext, input: Record<string, unknown>, onStage?: Stages): Promise<unknown> {
 	const { workspace } = ctx;
 	const zh = lang(ctx) === 'zh';
 	const spec = lastSpec(ctx);
 	if (!spec || !workspace.made)
 		return { applied: false, reason: 'adjust_board tunes a board that make_board made in this project; call make_board first.' };
+	if (input.back === true)
+		return goBack(ctx, spec, onStage);
 	const mode = input.apply === undefined ? 'if-better' : String(input.apply) as typeof APPLY[number];
 	if (!APPLY.includes(mode))
 		throw new Error(`apply takes ${APPLY.join(', ')}`);
@@ -820,7 +936,7 @@ export async function adjustBoard(ctx: ToolContext, input: Record<string, unknow
 	if (!board.outline)
 		throw new Error('The PCB has no outline yet; call make_board first');
 	const { roles, nameOf, plan } = await rolesFor(ctx, spec);
-	planCurrents(ctx, plan.currents);
+	planCurrents(ctx, plan.currents, !!spec.sheet);
 	const parts = partsOnBoard(ctx, roles, spec);
 	const { wishes, title } = readMoves(parts, input.moves, board);
 	const old = boardShape(ctx, board);
@@ -895,6 +1011,7 @@ export async function adjustBoard(ctx: ToolContext, input: Record<string, unknow
 		onStage?.(stage, state);
 	}, ctx.signal);
 	const asWas = keepCopper(board, { requests: [...hold.values()] }, old);
+	const { good } = workspace;
 	try {
 		const spots = Object.fromEntries(Object.entries(spec.spots ?? {}).filter(([id]) => !wishes.some(wish => wish.ref === leadOf(board, parts, id))));
 		const next: BoardSpec = { ...spec, spots, ...!same && { width, height } };
@@ -908,6 +1025,7 @@ export async function adjustBoard(ctx: ToolContext, input: Record<string, unknow
 			const back: Arranged = { layout: { ...made, requests: [...hold.values()], unplaced: [] }, outline: old, same };
 			const again = await layDown(ctx, spec, back, 3, step, [], asWas);
 			await finishUp(ctx, spec, step, []);
+			workspace.good = good;
 			return { applied: false, reason: drc?.passed ? 'On the real board the wires came out longer than before, so it was put back as it was.' : 'The checks failed on the real board that way, so it was put back as it was.', putBackClean: !!again?.passed, ...!drc?.passed && { failed: drc?.categories.map(c => ({ name: c.name, count: c.count, samples: c.samples.slice(0, 2) })) }, ...compare };
 		}
 		await finishUp(ctx, next, step, warnings);
@@ -977,6 +1095,7 @@ export const boardTools: Tool[] = [
 				},
 				width: { type: 'number', description: 'New board width in mm, e.g. to trim empty space; rounded rectangles only' },
 				height: { type: 'number', description: 'New board height in mm' },
+				back: { type: 'boolean', description: 'true: forget the edits since the last version that passed every check and put that version back exactly (places and copper); give nothing else' },
 				apply: { type: 'string', enum: [...APPLY], description: 'if-better (default); always: the user asked for it, or it is better to use even with longer wires (it must still connect cleanly); never: only report' },
 			},
 		},

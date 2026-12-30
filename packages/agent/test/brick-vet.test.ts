@@ -7,7 +7,7 @@ import { builtinLibrary, planDesign } from '@jlc-magpie/bricks';
 import { readProofs, readUserBricks, saveProof, saveUserBrick } from '@jlc-magpie/bricks/node';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tools, Workspace } from '../src';
-import { blockersOf, wiresAround } from '../src/board-trial';
+import { blockersOf, raceTrials, wiresAround } from '../src/board-trial';
 import { insideFootprints, openPads, rehearseSizes } from '../src/brick-build';
 import { libraryOf } from '../src/brick-library';
 import { numbersMissing, wiringGaps } from '../src/brick-vet';
@@ -202,6 +202,43 @@ describe('接地靠铺铜，只修够不着的脚', () => {
 		expect(await rehearseSizes<number>(56, tryOut)).toEqual({ done: 56 });
 		// 没有布线器的宿主：照原样往下走
 		expect(await rehearseSizes<number>(56, async () => undefined, async size => size + 4)).toEqual({ done: 56 });
+	});
+
+	it('几种摆法一起试：谁先全通用谁，别的停掉；都不通用毛病最少的', async () => {
+		const stopped: string[] = [];
+		const trial = (open: string[]) => ({ score: { open, tooClose: 0 }, nets: [] }) as never;
+		const run = (left: Record<string, [number, string[]]>) => (at: string, { signal }: { signal: AbortSignal }) => new Promise<never>((resolve, reject) => {
+			const [ms, open] = left[at]!;
+			let done = false;
+			const timer = setTimeout(() => {
+				done = true;
+				resolve(trial(open));
+			}, ms);
+			signal.addEventListener('abort', () => {
+				if (done)
+					return;
+				clearTimeout(timer);
+				stopped.push(at);
+				reject(new Error('stopped'));
+			});
+		});
+		const won = await raceTrials(['慢的', '快的', '没轮到'], 2, run({ 慢的: [500, []], 快的: [5, []], 没轮到: [5, []] }));
+		expect(won.at).toBe('快的');
+		expect(stopped).toEqual(['慢的']);
+		const least = await raceTrials(['差三根', '差一根'], 1, run({ 差三根: [1, ['A', 'B', 'C']], 差一根: [1, ['A']] }));
+		expect([least.at, least.trial!.score.open]).toEqual(['差一根', ['A']]);
+		expect(await raceTrials(['没有布线器'], 3, async () => undefined)).toEqual({ at: '没有布线器' });
+		const heldBack = async (left: Record<string, number>, fixed: string[]) => {
+			const repaired: string[] = [];
+			const best = await raceTrials(Object.keys(left), 1, async (at, { hold }) => {
+				await hold(left[at]!);
+				repaired.push(at);
+				return trial(left[at] && !fixed.includes(at) ? ['A'] : []);
+			});
+			return [best.at, repaired];
+		};
+		expect(await heldBack({ 差两根: 2, 全通: 0, 没轮到: 0 }, [])).toEqual(['全通', ['全通']]);
+		expect(await heldBack({ 差两根: 2, 差一根: 1, 差三根: 3 }, ['差一根'])).toEqual(['差一根', ['差一根']]);
 	});
 
 	it('只挪围着它的线', () => {

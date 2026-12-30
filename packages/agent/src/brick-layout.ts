@@ -1,9 +1,11 @@
 import type { Brick, BrickCategory, PlaceHint, Pt } from '@jlc-magpie/bricks';
 import type { Board, BoardComponent } from '@jlc-magpie/model';
 import type { PlaceRequest } from './board-view';
+import type { Piece, PolishScore } from './layout-polish';
 import { bbox, inset, perimeter, pointInPolygon, slotsAlong } from '@jlc-magpie/bricks';
 import { bodyOf, withMoves } from '@jlc-magpie/core';
 import { facing } from './board-edge';
+import { CORE_GAP, polish } from './layout-polish';
 
 export type Box = [number, number, number, number];
 type Side = 'left' | 'bottom' | 'right' | 'top';
@@ -38,6 +40,9 @@ export interface BrickLayoutOptions {
 	wishes?: PlaceWish[];
 	hold?: Map<string, PlaceRequest>;
 	heavy?: string[];
+	/** 零件多的板子摆完再磨多少步，0 不磨 */
+	polish?: number;
+	onPolish?: (before: PolishScore, after: PolishScore) => void;
 	/** 上次的大字印在哪：还空着就不挪 */
 	holdTitle?: TextSpot;
 }
@@ -75,15 +80,40 @@ const COPPER_TO_EDGE = 0.35;
 const TURNS = [0, 90, 180, 270];
 const CLUSTER_GRID = 7;
 const CLUSTER_REACH = 14;
+const FORMATION = 14;
+const NUDGE = 8;
+const EXACT = 1.5;
 const DENSE_PADS = 20;
 const LANE_SIGNALS = 4;
 const LANE = 2.5;
+const HALO = 2.2;
+const FINE_PITCH = 0.65;
+const POLISH_STEPS = 240000;
+const CROWDED = 60;
 const DETOUR = 12;
 /** 大电流离磁传感器至少这么远（mm） */
 const QUIET = 3;
 
+const cores = new WeakMap<Pt[], { x: number; y: number; r: number }>();
+function coreOf(poly: Pt[]) {
+	let core = cores.get(poly);
+	if (!core) {
+		const [x0, y0, x1, y1] = bbox(poly);
+		const [x, y] = [(x0 + x1) / 2, (y0 + y1) / 2];
+		const toEdge = poly.map(([ax, ay], i) => {
+			const [bx, by] = poly[(i + 1) % poly.length]!;
+			const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1)));
+			return Math.hypot(ax + t * (bx - ax) - x, ay + t * (by - ay) - y);
+		});
+		cores.set(poly, core = { x, y, r: pointInPolygon([x, y], poly) ? Math.min(...toEdge) - 0.001 : 0 });
+	}
+	return core;
+}
 function inside(b: Box, poly: Pt[]) {
 	const [x0, y0, x1, y1] = b;
+	const { x, y, r } = coreOf(poly);
+	if (Math.max(x1 - x, x - x0) ** 2 + Math.max(y1 - y, y - y0) ** 2 < r * r)
+		return true;
 	const samples: Pt[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [(x0 + x1) / 2, y0], [(x0 + x1) / 2, y1], [x0, (y0 + y1) / 2], [x1, (y0 + y1) / 2]];
 	return samples.every(p => pointInPolygon(p, poly)) && !poly.some(([x, y]) => x > x0 && x < x1 && y > y0 && y < y1);
 }
@@ -133,6 +163,23 @@ function toEdge([x, y]: Pt, outline: Pt[]): number {
 	}));
 }
 
+export function mouthOf(c: BoardComponent): Side | undefined {
+	const side = facing(c);
+	if (side || c.pads.length < 4)
+		return side;
+	const area = (p: BoardComponent['pads'][number]) => p.width * p.height;
+	const [a, b, ...row] = [...c.pads].sort((p, q) => area(q) - area(p));
+	if (area(a!) - area(b!) > 0.01 || area(b!) - area(row[0]!) < 0.01)
+		return undefined;
+	const spread = (k: 'x' | 'y') => Math.max(...row.map(p => p[k])) - Math.min(...row.map(p => p[k]));
+	const [along, across] = spread('x') > spread('y') ? ['x', 'y'] as const : ['y', 'x'] as const;
+	const [lo, hi] = [Math.min(...row.map(p => p[along])), Math.max(...row.map(p => p[along]))];
+	const depth = [a!, b!].map(p => p[across] - row[0]![across]);
+	if (spread(across) > 0.3 || Math.min(a![along], b![along]) >= lo || Math.max(a![along], b![along]) <= hi || Math.abs(depth[0]! - depth[1]!) > 0.3 || Math.abs(depth[0]!) < 1)
+		return undefined;
+	return across === 'y' ? depth[0]! < 0 ? 'bottom' : 'top' : depth[0]! < 0 ? 'left' : 'right';
+}
+
 function placePlug(board: Board, c: BoardComponent, outline: Pt[], blocked: (box: Box) => boolean, wish?: Spot, target?: Pt, turn?: number): { request: PlaceRequest; shape: Shape; side: Side } | undefined {
 	const [, , w, h] = bbox(outline);
 	const bias: Record<Side, number> = { bottom: 0, left: 2.5, right: 2.5, top: 5 };
@@ -143,12 +190,13 @@ function placePlug(board: Board, c: BoardComponent, outline: Pt[], blocked: (box
 	let best: { cost: number; request: PlaceRequest; shape: Shape; side: Side } | undefined;
 	for (const angle of turn === undefined ? TURNS : [turn]) {
 		const turned = withMoves(board, [{ ref: c.ref, x: c.x, y: c.y, angle }]).components.find(x => x.ref === c.ref)!;
-		const side = facing(turned);
+		const side = mouthOf(turned);
 		if (!side)
 			continue;
 		const shape = shapeAt(board, c, angle);
 		const vertical = side === 'bottom' || side === 'top';
 		const half = vertical ? shape.extent[2] : shape.extent[3];
+		const backs = facing(turned) ? [0, 0.2, 0.4, 0.6] : [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.4];
 		const span = vertical ? w : h;
 		for (let at = half + 1; at <= span - half - 1; at += 0.5) {
 			const samples = Array.from({ length: 9 }, (_, i) => edgeAt(outline, side, at - half + (2 * half * i) / 8));
@@ -159,7 +207,7 @@ function placePlug(board: Board, c: BoardComponent, outline: Pt[], blocked: (box
 				continue;
 			const y = side === 'bottom' ? lo - shape.body[1] : side === 'top' ? hi - shape.body[3] : side === 'left' ? lo - shape.body[0] : hi - shape.body[2];
 			const cost = (hi - lo) * 3 + bias[side] + (target ? Math.hypot((vertical ? at : y) - target[0], (vertical ? y : at) - target[1]) * 2 : Math.abs(at - span / 2) * 0.05);
-			for (const back of [0, 0.2, 0.4, 0.6]) {
+			for (const back of backs) {
 				if (best && cost + back * 2 >= best.cost)
 					break;
 				const inward = side === 'bottom' || side === 'left' ? y + back : y - back;
@@ -216,6 +264,10 @@ export function rolesOf(instances: Array<{ id: string; brick: string }>, lookup:
 	}));
 }
 
+function isBareChip({ pads }: BoardComponent): boolean {
+	return pads.length >= DENSE_PADS && pads.some((p, i) => i > 0 && Math.hypot(p.x - pads[i - 1]!.x, p.y - pads[i - 1]!.y) <= FINE_PITCH);
+}
+
 export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles, outline: Pt[], options: BrickLayoutOptions = {}): BrickLayout {
 	const margin = options.margin ?? 3;
 	const gap = options.gap ?? 0.8;
@@ -225,9 +277,11 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 	const hints = new Map([...bricks.keys()].map(id => [id, hintOf(roles.get(id))]));
 	const [, , W, H] = bbox(outline);
 	const usable = inset(outline, 0.6) ?? outline;
-	const taken: Array<{ box: Box; gap: number }> = [];
+	const taken: Array<{ box: Box; gap: number; core?: string }> = [];
 	const pads: Array<{ x: number; y: number; net: string; ref: string }> = [];
 	const requests: PlaceRequest[] = [];
+	/** 每个件在 taken 里排第几 */
+	const seat = new Map<string, number>();
 	const done = new Set<string>();
 	const unplaced: string[] = [];
 	const keepouts: Box[] = [];
@@ -252,7 +306,7 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 		}
 	}
 	const isGround = (net: string) => /^[ADP]?GND/i.test(net);
-	const crowded = instanceOf.size > 60;
+	const crowded = instanceOf.size > CROWDED;
 	const leaving = new Map<string, Set<string>>();
 	const leavingOf = (ref: string) => {
 		let nets = leaving.get(ref);
@@ -296,6 +350,7 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 	const put = (request: PlaceRequest, shape: Shape, own = gap) => {
 		requests.push({ ...request, x: round(request.x), y: round(request.y) });
 		done.add(request.ref);
+		seat.set(request.ref, taken.length);
 		taken.push({ box: shift(shape.extent, request.x, request.y), gap: own });
 		lanes.push(...lanesOf(request.ref, shape, request.x, request.y));
 		for (const p of shape.pads) {
@@ -303,7 +358,7 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 				pads.push({ x: request.x + p.x, y: request.y + p.y, net: p.net, ref: request.ref });
 		}
 	};
-	const free = (box: Box, own: number) => !taken.some(t => hits(grow(box, Math.max(own, t.gap)), t.box)) && inside(box, usable);
+	const free = (box: Box, own: number, id?: string) => !taken.some(t => hits(grow(box, Math.max(own, t.core !== undefined && t.core === id ? CORE_GAP : t.gap)), t.box)) && inside(box, usable);
 	const partsOf = (id: string) => (bricks.get(id) ?? []).filter(p => byRef.has(p.ref));
 	const ids = (...categories: BrickCategory[]) => [...bricks.keys()].filter(id => categories.includes(roles.get(id)?.category as BrickCategory));
 	const mainOf = (id: string) => {
@@ -315,19 +370,35 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 	type Cost = (x: number, y: number, s: Shape, angle: number) => number;
 	let within: Box | undefined;
 	const seek = (ref: string, cost: Cost, own: number, angles = TURNS, fits?: (x: number, y: number, angle: number) => boolean, exact?: Pt) => {
-		const cells: Array<{ x: number; y: number; angle: number; cost: number }> = exact ? angles.map(angle => ({ x: exact[0], y: exact[1], angle, cost: cost(exact[0], exact[1], shapeOf(ref, angle), angle) - 0.01 })) : [];
+		interface Cell { x: number; y: number; angle: number; cost: number }
+		const id = instanceOf.get(ref)?.id;
+		const picky = lanes.length > 0 || quiet.length > 0 || leavingOf(ref).size > 0;
+		let roomy: Cell | undefined;
+		let any: Cell | undefined;
+		const look = (x: number, y: number, s: Shape, angle: number, price: number) => {
+			if (roomy && price >= roomy.cost)
+				return;
+			if (!free(shift(s.extent, x, y), own, id) || (fits && !fits(x, y, angle)))
+				return;
+			const cell = { x, y, angle, cost: price };
+			if (!any || price < any.cost)
+				any = cell;
+			if (!picky || !blocksLane(ref, s, x, y))
+				roomy = cell;
+		};
+		for (const angle of exact ? angles : []) {
+			const s = shapeOf(ref, angle);
+			look(exact![0], exact![1], s, angle, cost(exact![0], exact![1], s, angle) - 0.01);
+		}
 		for (const angle of angles) {
 			const s = shapeOf(ref, angle);
 			const from = (start: number, low: number) => start + Math.max(0, Math.ceil((low - start) / 0.5)) * 0.5;
 			for (let x = from(1 - s.extent[0], within?.[0] ?? 0); x <= Math.min(W - s.extent[2] - 1, within?.[2] ?? W); x += 0.5) {
 				for (let y = from(1 - s.extent[1], within?.[1] ?? 0); y <= Math.min(H - s.extent[3] - 1, within?.[3] ?? H); y += 0.5)
-					cells.push({ x, y, angle, cost: cost(x, y, s, angle) });
+					look(x, y, s, angle, cost(x, y, s, angle));
 			}
 		}
-		cells.sort((a, b) => a.cost - b.cost);
-		const open = (c: typeof cells[number]) => free(shift(shapeOf(ref, c.angle).extent, c.x, c.y), own) && (!fits || fits(c.x, c.y, c.angle));
-		const roomy = lanes.length || quiet.length || leavingOf(ref).size ? cells.find(c => open(c) && !blocksLane(ref, shapeOf(ref, c.angle), c.x, c.y)) : cells.find(open);
-		const found = roomy ?? (within ? undefined : cells.find(open));
+		const found = roomy ?? (within ? undefined : any);
 		return found && { request: { ref, x: found.x, y: found.y, angle: found.angle } satisfies PlaceRequest, shape: shapeOf(ref, found.angle) };
 	};
 	/** 用户点了名的往那边靠 */
@@ -447,6 +518,26 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 		if (id && mainOf(id) === w.ref)
 			partsOf(id).filter(p => p.unit === undefined && p.ref !== w.ref && !isPlug(p.ref) && !wishes.some(o => o.ref === p.ref)).forEach(p => follow.add(p.ref));
 	}
+	const boxOf = (r: PlaceRequest) => shift(shapeOf(r.ref, square(r.angle ?? 0)).extent, r.x, r.y);
+	const staying = (ref: string, near?: string) => [...hold.values()].filter(r => byRef.has(r.ref) && r.ref !== ref && !done.has(r.ref) && (r.ref === near || (!follow.has(r.ref) && !wishes.some(o => o.ref === r.ref) && sizeOf(r.ref) > sizeOf(ref))));
+	const bring = (lead: PlaceRequest, from: PlaceRequest) => {
+		const turn = square((lead.angle ?? 0) - (from.angle ?? 0));
+		const [cos, sin] = [[1, 0], [0, 1], [-1, 0], [0, -1]][turn / 90]! as Pt;
+		const mates = partsOf(instanceOf.get(lead.ref)!.id).filter(p => follow.has(p.ref) && hold.has(p.ref) && !done.has(p.ref)).sort((a, b) => sizeOf(b.ref) - sizeOf(a.ref));
+		for (const { ref } of mates) {
+			const old = hold.get(ref)!;
+			const [dx, dy] = [old.x - from.x, old.y - from.y];
+			// 离得远的本来就没贴着它，不用跟
+			if (Math.hypot(dx, dy) > FORMATION)
+				continue;
+			const next = { ref, x: lead.x + dx * cos - dy * sin, y: lead.y + dx * sin + dy * cos, angle: square((old.angle ?? 0) + turn) };
+			const box = boxOf(next);
+			if (!inside(box, usable) || taken.some(t => hits(grow(box, 0.1), t.box)) || staying(ref).some(r => hits(grow(box, 0.1), boxOf(r))))
+				continue;
+			put(next, shapeOf(ref, next.angle), 0.45);
+			claim(ref);
+		}
+	};
 	for (const w of wishes) {
 		const old = hold.get(w.ref);
 		const friend = w.near ? requests.find(r => r.ref === w.near) ?? hold.get(w.near) : undefined;
@@ -462,21 +553,43 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 			}
 		}
 		const wire = wireCost(w.ref);
-		const found = seek(w.ref, (x, y, shape, angle) => (target ? Math.hypot(x - target[0], y - target[1]) * 3 : 0) + wire(x, y, shape, angle) * 0.05 + (old && turn === undefined && angle !== (old.angle ?? 0) ? 4 : 0), 0.5, turn === undefined ? TURNS : [turn], undefined, target && w.x !== undefined ? target : undefined);
+		const look = (keep: PlaceRequest[]) => {
+			const n = taken.length;
+			taken.push(...keep.map(r => ({ box: boxOf(r), gap: Math.max(0.5, gap - 0.35) })));
+			const spot = seek(w.ref, (x, y, shape, angle) => (target ? Math.hypot(x - target[0], y - target[1]) * 3 : 0) + wire(x, y, shape, angle) * 0.05 + (old && turn === undefined && angle !== (old.angle ?? 0) ? 4 : 0), 0.5, turn === undefined ? TURNS : [turn], undefined, target && w.x !== undefined ? target : undefined);
+			taken.length = n;
+			return spot;
+		};
+		const keep = staying(w.ref, w.near);
+		let found = look(keep);
+		const near = byRef.get(w.ref)!.pads.length > 2 ? EXACT : NUDGE;
+		if (!found || ((w.x !== undefined || w.side === 'center') && Math.hypot(found.request.x - target![0], found.request.y - target![1]) > near))
+			found = look(keep.filter(r => r.ref === w.near)) ?? found;
 		if (found) {
 			put(found.request, found.shape);
 			claim(w.ref);
+			if (old && follow.size && mainOf(instanceOf.get(w.ref)?.id ?? '') === w.ref)
+				bring(requests.at(-1)!, old);
 		}
 	}
+	const bumped: PlaceRequest[] = [];
 	const stays = [...hold.values()].filter(r => byRef.has(r.ref) && !done.has(r.ref) && !follow.has(r.ref)).sort((a, b) => sizeOf(b.ref) - sizeOf(a.ref));
 	for (const r of stays) {
+		if (follow.has(r.ref))
+			continue;
 		const angle = r.angle ?? 0;
 		const shape = shapeOf(r.ref, angle);
 		const box = shift(shape.extent, r.x, r.y);
-		if (taken.some(t => hits(grow(box, Math.max(0.1, t.gap - 0.35)), t.box)))
+		if (taken.some(t => hits(grow(box, Math.max(0.1, t.gap - 0.35)), t.box))) {
+			bumped.push(r);
+			// 芯片要挪，它的小件跟着一起挪
+			const id = instanceOf.get(r.ref)?.id;
+			if (id && mainOf(id) === r.ref && byRef.get(r.ref)!.pads.length > 2)
+				partsOf(id).filter(p => p.unit === undefined && p.ref !== r.ref && !done.has(p.ref) && !isPlug(p.ref)).forEach(p => follow.add(p.ref));
 			continue;
+		}
 		if (isPlug(r.ref)) {
-			const side = facing(withMoves(board, [{ ref: r.ref, x: byRef.get(r.ref)!.x, y: byRef.get(r.ref)!.y, angle }]).components.find(c => c.ref === r.ref)!);
+			const side = mouthOf(withMoves(board, [{ ref: r.ref, x: byRef.get(r.ref)!.x, y: byRef.get(r.ref)!.y, angle }]).components.find(c => c.ref === r.ref)!);
 			const edge = side && edgeAt(outline, side, side === 'left' || side === 'right' ? r.y : r.x);
 			const reach = side === 'left' ? shape.body[0] + r.x : side === 'bottom' ? shape.body[1] + r.y : side === 'right' ? shape.body[2] + r.x : shape.body[3] + r.y;
 			if (!side || edge === undefined || Math.abs(edge - reach) > 1.5)
@@ -490,6 +603,13 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 		}
 		put(r, shape, 0.45);
 		claim(r.ref);
+	}
+	for (const r of bumped.filter(r => byRef.get(r.ref)!.pads.length > 2 && !isPlug(r.ref) && instanceOf.get(r.ref)?.unit === undefined && !spots[instanceOf.get(r.ref)?.id ?? ''])) {
+		const wire = wireCost(r.ref);
+		if (settle(r.ref, 0.5, (x, y, s, angle) => Math.hypot(x - r.x, y - r.y) * 3 + wire(x, y, s, angle) * 0.05 + (angle === square(r.angle ?? 0) ? 0 : 4))) {
+			claim(r.ref);
+			bring(requests.at(-1)!, r);
+		}
 	}
 	let title: TextSpot | undefined;
 	if (options.title && options.holdTitle) {
@@ -507,7 +627,10 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 			continue;
 		const found = placePlug(board, byRef.get(ref)!, outline, blockedPlug, spots[id]);
 		if (!found) {
-			unplaced.push(ref);
+			if (TURNS.some(angle => mouthOf(withMoves(board, [{ ref, x: byRef.get(ref)!.x, y: byRef.get(ref)!.y, angle }]).components.find(c => c.ref === ref)!)))
+				unplaced.push(ref);
+			else
+				settle(ref, 0.9, (x, y) => toEdge([x, y], outline));
 			continue;
 		}
 		put(found.request, found.shape, 0.9);
@@ -644,6 +767,38 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 	if (!crowded)
 		writeTitle();
 
+	const nurse = (id: string, at: PlaceRequest, shape: Shape) => {
+		const waiting = new Map<string, Pt[]>();
+		for (const p of shape.pads.filter(p => p.net && !isGround(p.net)))
+			waiting.set(p.net!, [...waiting.get(p.net!) ?? [], [at.x + p.x, at.y + p.y]]);
+		const own = partsOf(id).filter(p => p.unit === undefined && !isPlug(p.ref) && !p.key.startsWith('SW') && !done.has(p.ref));
+		const feeds = (ref: string) => {
+			const nets = byRef.get(ref)!.pads.map(p => p.net);
+			return nets.length === 2 && nets.some(n => n && isGround(n)) ? nets.find(n => n && !isGround(n) && waiting.has(n)) : undefined;
+		};
+		const caps = own.filter(p => /^C\d/.test(p.key) && feeds(p.ref)).sort((a, b) => sizeOf(a.ref) - sizeOf(b.ref));
+		for (const { ref } of caps) {
+			const net = feeds(ref)!;
+			const pins = waiting.get(net)!;
+			const reach = (x: number, y: number, s: Shape) => {
+				const pad = s.pads.find(p => p.net === net)!;
+				return Math.min(...pins.map(([px, py]) => Math.hypot(x + pad.x - px, y + pad.y - py)));
+			};
+			const found = settle(ref, Math.min(gap, 0.5), reach);
+			if (!found || pins.length < 2)
+				continue;
+			const pad = found.shape.pads.find(p => p.net === net)!;
+			const [px, py] = [found.request.x + pad.x, found.request.y + pad.y];
+			const near = Math.min(...pins.map(p => Math.hypot(p[0] - px, p[1] - py)));
+			const served = pins.find(p => Math.hypot(p[0] - px, p[1] - py) === near)!;
+			// 挨着的两只供电脚共用一颗
+			const rest = pins.filter(p => Math.hypot(p[0] - served[0], p[1] - served[1]) > 1.5);
+			waiting.set(net, rest.length ? rest : pins);
+		}
+		for (const { ref } of own.filter(p => !done.has(p.ref)).sort((a, b) => sizeOf(b.ref) - sizeOf(a.ref)))
+			settle(ref);
+	};
+
 	for (const id of ids('mcu')) {
 		const ref = mainOf(id);
 		if (!ref)
@@ -655,8 +810,15 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 					return home(x, y, _s, angle) * (z ? 0.35 : 1) + (z ? Math.min(12, z.gapToEdge) * 1.5 + taken.filter(t => hits(t.box, z.box)).length * 8 : 0);
 				}
 			: home;
-		if (settle(ref, 1.3, cost))
-			clearAntenna(ref);
+		const bare = crowded && isBareChip(byRef.get(ref)!);
+		const at = settle(ref, bare ? HALO : 1.3, cost);
+		if (!at)
+			continue;
+		if (bare) {
+			taken.at(-1)!.core = id;
+			nurse(id, at.request, at.shape);
+		}
+		clearAntenna(ref);
 	}
 
 	const inputs = ids('input');
@@ -805,11 +967,58 @@ export function layoutBricks(board: Board, bricks: BrickParts, roles: BrickRoles
 	for (const ref of rest.sort((a, b) => order(b) - order(a)))
 		settle(ref, isLightUnit(ref) ? Math.min(gap, 0.6) : gap, undefined, instanceOf.get(ref)!.key.startsWith('SW') ? uncovered(ref) : undefined);
 
+	const steps = options.polish ?? POLISH_STEPS;
+	if (crowded && !unplaced.length && steps && !hold.size && !wishes.length) {
+		const settled = requests.map((r): Piece => {
+			const { id, unit, key } = instanceOf.get(r.ref) ?? { id: r.ref, key: '' };
+			const main = mainOf(id) === r.ref;
+			const role = roles.get(id)?.category;
+			return {
+				ref: r.ref,
+				x: r.x,
+				y: r.y,
+				angle: r.angle ?? 0,
+				gap: taken[seat.get(r.ref)!]!.gap,
+				core: taken[seat.get(r.ref)!]!.core !== undefined,
+				group: unit === undefined ? id : `${id} ${unit}`,
+				fixed: isPlug(r.ref) || /^J\d/.test(key) || (role === 'light' && !/^[RC]\d/.test(key)) || (main && (!!spots[id] || !!hints.get(id)?.away?.length || role === 'display' || role === 'input' || !!antennaOf(shapeOf(r.ref, r.angle ?? 0)))),
+				shape: angle => shapeOf(r.ref, angle),
+				lanes: angle => lanesOf(r.ref, shapeOf(r.ref, angle), 0, 0),
+			};
+		});
+		const { pieces, before, after } = polish(settled, { open: box => inside(box, usable) && ![...keepouts, ...covers].some(k => hits(box, k)), quiet, heavy: options.heavy ?? [], steps });
+		if (after.total < before.total) {
+			pieces.forEach((p, i) => {
+				requests[i] = { ...requests[i]!, x: p.x, y: p.y, angle: p.angle };
+				taken[seat.get(p.ref)!]!.box = shift(shapeOf(p.ref, p.angle).extent, p.x, p.y);
+			});
+		}
+		options.onPolish?.(before, after);
+	}
+
 	writeTitle();
 
 	// 10. 小字：剩下的空地里靠下、靠右
 	const small = options.small && writeText(options.small, (x, y) => Math.hypot(x - W * 0.8, y - H * 0.1));
 	return { requests, ...title && { title }, ...small && { small }, ...plugSide && { plugSide }, keepouts, ...quiet.length && { quiet }, covers, unplaced };
+}
+
+export async function layoutChoices(board: Board, bricks: BrickParts, roles: BrickRoles, outline: Pt[], options: BrickLayoutOptions = {}): Promise<BrickLayout[]> {
+	const [mcu, ...more] = [...bricks.keys()].filter(id => roles.get(id)?.category === 'mcu');
+	const count = [...bricks.values()].reduce((sum, parts) => sum + parts.length, 0);
+	const chips = board.components.filter(c => bricks.get(mcu ?? '')?.some(p => p.ref === c.ref));
+	if (!mcu || more.length || count <= CROWDED || options.spots?.[mcu] || options.hold?.size || options.wishes?.length || !chips.some(isBareChip))
+		return [layoutBricks(board, bricks, roles, outline, options)];
+	const named = new Set(Object.values(options.spots ?? {}));
+	const tries = [undefined, ...(Object.keys(ANCHOR) as Spot[]).filter(spot => spot !== 'center' && !named.has(spot))];
+	const found: Array<{ layout: BrickLayout; bad: number }> = [];
+	for (const spot of tries) {
+		await new Promise(resolve => setTimeout(resolve, 0));
+		let total = 0;
+		const layout = layoutBricks(board, bricks, roles, outline, { ...options, ...spot && { spots: { ...options.spots, [mcu]: spot } }, onPolish: (_, after) => total = after.total });
+		found.push({ layout, bad: total + layout.unplaced.length * 100000 + (options.title && !layout.title ? 50000 : 0) });
+	}
+	return found.sort((a, b) => a.bad - b.bad).map(f => f.layout);
 }
 
 export function movedParts(layout: Pick<BrickLayout, 'requests'>, hold: Map<string, PlaceRequest>): string[] {

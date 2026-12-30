@@ -8,9 +8,11 @@ export interface SheetGroups {
 	/** 组 → 图上的块名 */
 	names: Map<string, string>;
 	centre?: string;
+	axis?: string;
 }
 
 const MCU = /STM32|ESP32|ESP8266|RP2040|RP2350|ATMEGA|ATTINY|CH32|CH57|CH58|GD32|AT32|N32G|PY32|HC32|NRF5|MSP430|PIC1|PIC3|SAMD/i;
+const ON_AXIS = /AS5600|AS504[78]|AS5147|MT6[78]\d\d|TLE5012|MA7[0-3]\d|磁编码|磁角度/i;
 const CENTRE = /板心|中心|正中|居中|cent(?:er|re)/i;
 const FEW = 4;
 /** 接口上的静电保护管 */
@@ -20,6 +22,12 @@ const isRail = (net: string) => /^(?:[ADP]?GND|VSS|VEE)/i.test(net);
 const wired = (c: Component) => c.pins.filter(p => p.net);
 const isAnchor = (c: Component) => wired(c).length > 2 || ['connector', 'switch', 'led'].includes(c.kind);
 const pinNet = (c: Component, name: RegExp) => c.pins.find(p => name.test(p.name.trim()))?.net;
+
+function kin(a: string, b: string): boolean {
+	const number = (t: string) => /^(\d+)[a-z]?[.、．:：)）]/i.exec(t.replaceAll(' ', ''))?.[1];
+	const name = (t: string) => t.trim().replace(/[(（]\d+[)）]$/, '').trim();
+	return name(a) === name(b) || (number(a) !== undefined && number(a) === number(b));
+}
 
 function categoryOf(title: string, members: Component[]): BrickCategory {
 	const anchors = members.filter(isAnchor);
@@ -118,16 +126,29 @@ export function groupSheet(components: Component[], blocks: Array<{ title: strin
 
 	const own = (net: string | undefined) => !!net && !isRail(net) && uses.get(net)! <= FEW;
 	for (const g of groups.filter(g => !g.members.some(isAnchor))) {
+		const went = new Map<typeof g, number>();
+		const move = (c: Component, home: typeof g) => {
+			home.members.push(c);
+			g.members.splice(g.members.indexOf(c), 1);
+			went.set(home, (went.get(home) ?? 0) + 1);
+		};
 		for (const c of [...g.members]) {
 			const nets = new Set(wired(c).map(p => p.net!).filter(own));
 			const homes = groups.filter(o => o.members.some(isAnchor)).map((o) => {
 				const shared = [...nets].filter(net => o.members.some(m => m.pins.some(p => p.net === net)));
 				return { o, near: shared.reduce((sum, net) => sum + 1 / uses.get(net)!, 0), power: o.members.some(m => m.kind === 'transistor') };
 			}).filter(h => h.near > 0).sort((a, b) => b.near - a.near || Number(b.power) - Number(a.power));
-			if (homes[0]) {
-				homes[0].o.members.push(c);
-				g.members.splice(g.members.indexOf(c), 1);
-			}
+			if (homes[0])
+				move(c, homes[0].o);
+		}
+		const homes = groups.filter(o => o !== g && o.members.some(isAnchor) && (went.has(o) || kin(g.title, o.title)))
+			.map(o => ({ o, near: went.get(o) ?? 0 }))
+			.sort((a, b) => b.near - a.near);
+		for (const c of [...g.members]) {
+			const nets = wired(c).map(p => p.net!).filter(net => !isRail(net));
+			const home = homes.find(({ o }) => o.members.some(m => isAnchor(m) && m.pins.some(p => p.net && nets.includes(p.net))));
+			if (home)
+				move(c, home.o);
 		}
 	}
 
@@ -156,5 +177,8 @@ export function groupSheet(components: Component[], blocks: Array<{ title: strin
 		names.set(id, g.title);
 	});
 	const centre = [...names].find(([id, title]) => roles.get(id)!.category === 'sensor' && CENTRE.test(title))?.[0];
-	return { parts, roles, names, ...centre && { centre } };
+	const onAxis = groups.filter(g => g.members.length).flatMap((g, i) => (g.members.some(c => c.kind !== 'connector' && wired(c).length > 2 && ON_AXIS.test(`${c.mpn ?? ''} ${c.description ?? ''}`)) ? [`b${i + 1}`] : []));
+	return { parts, roles, names, ...centre && { centre }, ...onAxis.length === 1 && { axis: onAxis[0]! } };
 }
+
+export const seatKey = (id: string, p: { key: string; ref: string; unit?: number }, sheet: boolean) => (sheet ? p.ref : `${id} ${p.key} ${p.unit ?? ''}`);

@@ -6,6 +6,8 @@ import { NECK_REACH } from './check';
 import { inRings } from './pours';
 
 const DIRS: Array<[number, number]> = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const DX = DIRS.map(d => d[0]);
+const DY = DIRS.map(d => d[1]);
 const MAX_CELLS = 1_500_000;
 const VIA_FACTOR_STEP = 4;
 const VIA_FACTOR_MAX = 64;
@@ -14,6 +16,10 @@ const AGAINST = (1 + DIAGONAL) / 2;
 const MAX_RIPS = 8;
 const NECK_SLIM = 0.7;
 const VIA_RETRIES = 6;
+const ROUNDS = 10;
+const STALE_ROUNDS = 4;
+const ROUNDS_EFFORT = 2;
+const EAGER = 1.2;
 const YIELD_RIPS = 3;
 const RIP_COST = 2;
 const FIGHT_COST = 0.5;
@@ -39,7 +45,7 @@ interface Route {
 	stubs: Stub[];
 }
 interface Stub { layer: number; cell: number; at: [number, number]; room: number }
-interface Cu { net: number; rect: boolean; x1: number; y1: number; x2: number; y2: number; r: number; fixed: boolean; alive: boolean; via?: boolean }
+interface Cu { net: number; rect: boolean; x1: number; y1: number; x2: number; y2: number; r: number; fixed: boolean; alive: boolean; via?: boolean; layers?: number[] }
 
 interface Work {
 	g: Float64Array;
@@ -66,6 +72,8 @@ export class GridRun {
 	private readonly fights: Uint16Array[];
 	private readonly cu: Cu[] = [];
 	private readonly buckets: Array<Array<number[] | undefined>>;
+	private readonly drilled: Array<number[] | undefined>;
+	private readonly ringed: Uint8Array[];
 	private readonly bx: number;
 	private readonly by: number;
 	private readonly bnx: number;
@@ -112,6 +120,12 @@ export class GridRun {
 	private readonly planHalf: Map<number, number>;
 	/** 换过层方向、从头重来过一遍 */
 	private retried = false;
+	/** 抢输的已经又抢了几轮 */
+	private round = 0;
+	private readonly shielded = new Set<number>();
+	private stale = 0;
+	private visited = 0;
+	private firstRound = 0;
 	private best?: { routes: Map<number, Route>; failed: Set<number>; halfWidth: Map<number, number>; stitches: number };
 	private started = 0;
 	private spent = 0;
@@ -141,6 +155,7 @@ export class GridRun {
 		this.bnx = Math.floor(b.maxX / this.bucket) - this.bx + 2;
 		this.bny = Math.floor(b.maxY / this.bucket) - this.by + 2;
 		this.buckets = Array.from({ length: L }, () => Array.from({ length: this.bnx * this.bny }));
+		this.drilled = Array.from({ length: this.bnx * this.bny });
 		this.work = {
 			g: new Float64Array(n * L).fill(Infinity),
 			from: new Int32Array(n * L),
@@ -218,6 +233,16 @@ export class GridRun {
 				pins.set(idOf.get(p.net)!, [...pins.get(idOf.get(p.net)!) ?? [], [p.x, p.y]]);
 			this.avoid.push({ box: a.box, layer: this.layerNames.indexOf(a.layer), except: new Set(a.nets.filter(n => idOf.has(n)).map(n => idOf.get(n)!)), pins, escape: a.escape });
 		}
+		this.ringed = this.layerNames.map((_, l) => {
+			const map = new Uint8Array(n);
+			for (const { box } of this.avoid.filter(a => a.layer === l)) {
+				const [i1, i2] = [Math.max(0, Math.floor((box[0] - this.x0) / p)), Math.min(this.nx - 1, Math.ceil((box[2] - this.x0) / p))];
+				const [j1, j2] = [Math.max(0, Math.floor((box[1] - this.y0) / p)), Math.min(this.ny - 1, Math.ceil((box[3] - this.y0) / p))];
+				for (let j = j1; j <= j2; j++)
+					map.fill(1, j * this.nx + i1, Math.max(j * this.nx + i1, j * this.nx + i2 + 1));
+			}
+			return map;
+		});
 		this.against = this.layerNames.map(l => st.directions?.[l] === 'horizontal' ? 'y' : st.directions?.[l] === 'vertical' ? 'x' : undefined);
 
 		this.viaCost = Math.min(8, Math.max(3, 14 * task.viaDiameter));
@@ -479,23 +504,51 @@ export class GridRun {
 	}
 
 	private restart(): void {
-		const lost = [...this.failed].some(net => !this.hopeless.has(net));
+		const again = [...this.failed].filter(net => !this.hopeless.has(net));
+		const lost = again.length > 0;
+		if (lost) {
+			this.stale = this.keepBest() ? 0 : this.stale + 1;
+			this.round++;
+			this.firstRound ||= this.visited;
+		}
+		if (lost && this.round <= (this.hopeless.size ? 1 : ROUNDS) && this.stale < STALE_ROUNDS && this.visited < this.firstRound * ROUNDS_EFFORT) {
+			this.rips.clear();
+			this.shielded.clear();
+			for (const net of again) {
+				this.shielded.add(net);
+				this.failed.delete(net);
+				this.halfWidth.set(net, this.planHalf.get(net)!);
+			}
+			this.queue.push(...again);
+			return;
+		}
 		if (!lost || this.retried || !this.against.some(Boolean)) {
 			this.takeBest();
 			return;
 		}
 		this.retried = true;
-		this.best = { routes: new Map(this.routes), failed: new Set(this.failed), halfWidth: new Map(this.halfWidth), stitches: this.stitches.length };
+		this.round = 0;
+		this.stale = 0;
+		this.firstRound = 0;
+		this.visited = 0;
 		for (const net of [...this.routes.keys()])
 			this.unroute(net);
 		this.failed.clear();
 		this.rips.clear();
+		this.shielded.clear();
 		for (const layer of this.fights)
 			layer.fill(0);
 		this.against = this.against.map(axis => axis && (axis === 'x' ? 'y' : 'x'));
 		for (const [net, hw] of this.planHalf)
 			this.halfWidth.set(net, hw);
 		this.queue.push(...this.order);
+	}
+
+	private keepBest(): boolean {
+		if (this.best && this.failed.size >= this.best.failed.size)
+			return false;
+		this.best = { routes: new Map(this.routes), failed: new Set(this.failed), halfWidth: new Map(this.halfWidth), stitches: this.stitches.length };
+		return true;
 	}
 
 	private takeBest(): void {
@@ -507,15 +560,13 @@ export class GridRun {
 		for (const net of [...this.routes.keys()])
 			this.unroute(net);
 		for (const route of this.stitches.splice(best.stitches)) {
-			for (const k of route.shapes)
-				this.cu[k]!.alive = false;
+			this.retire(route.shapes);
 		}
 		for (const [net, hw] of best.halfWidth)
 			this.halfWidth.set(net, hw);
 		for (const [net, route] of best.routes) {
 			this.routes.set(net, route);
-			for (const k of route.shapes)
-				this.cu[k]!.alive = true;
+			this.revive(route.shapes);
 		}
 		this.failed.clear();
 		for (const net of best.failed)
@@ -764,7 +815,7 @@ export class GridRun {
 			return undefined;
 		if (!soft && this.walledIn(net, tree, targets, width ?? this.halfWidth.get(net)!, stayOnLayer))
 			return undefined;
-		const goals = left.map((pd): [number, number, number, number] => {
+		const goals = left.flatMap((pd) => {
 			const cells = this.padCells(pd).map(c => c.cell);
 			const xs = cells.map(c => c % this.nx);
 			const ys = cells.map(c => Math.floor(c / this.nx));
@@ -775,9 +826,13 @@ export class GridRun {
 			const x = cell % this.nx;
 			const y = (cell - x) / this.nx;
 			let best = Infinity;
-			for (const [x1, y1, x2, y2] of goals)
-				best = Math.min(best, Math.max(0, x1 - x, x - x2) + Math.max(0, y1 - y, y - y2));
-			return best * perCell;
+			for (let i = 0; i < goals.length; i += 4) {
+				const dx = x < goals[i]! ? goals[i]! - x : x > goals[i + 2]! ? x - goals[i + 2]! : 0;
+				const dy = y < goals[i + 1]! ? goals[i + 1]! - y : y > goals[i + 3]! ? y - goals[i + 3]! : 0;
+				if (dx + dy < best)
+					best = dx + dy;
+			}
+			return best * perCell * EAGER;
 		};
 		const hw = width ?? this.halfWidth.get(net)!;
 		const ripCost = RIP_COST;
@@ -820,9 +875,18 @@ export class GridRun {
 			reached[reachedCount++] = k;
 			heap.push(k, h(s.cell));
 		}
+		const { nx, ny } = this;
+		const steps = this.layerNames.flatMap((_, l) => DIRS.map(([dx, dy]) => {
+			const against = this.against[l] === 'x' ? dx && !dy : this.against[l] === 'y' ? dy && !dx : false;
+			return (dx && dy ? Math.SQRT2 * DIAGONAL : against ? AGAINST : 1) * this.pitch * this.layerCost[l]!;
+		}));
+		const usable = this.layerNames.map((_, l) => this.layerOk(net, l));
+		const drills = !stayOnLayer && this.maxVias.get(net) !== 0;
+		const viaPrice = this.viaCost * (this.viaFactor.get(net) ?? 1) * (this.tidying ? TIDY_FACTOR : 1);
 		let end = -1;
 		while (heap.size) {
 			const k = heap.pop();
+			this.visited++;
 			if (targets.has(k)) {
 				end = k;
 				break;
@@ -836,17 +900,15 @@ export class GridRun {
 			const y = (cell - x) / this.nx;
 			const d0 = dir[k]!;
 			for (let d = 0; d < 8; d++) {
-				const [dx, dy] = DIRS[d]!;
-				const xx = x + dx;
-				const yy = y + dy;
-				if (xx < 0 || yy < 0 || xx >= this.nx || yy >= this.ny)
+				const xx = x + DX[d]!;
+				const yy = y + DY[d]!;
+				if (xx < 0 || yy < 0 || xx >= nx || yy >= ny)
 					continue;
-				const c2 = yy * this.nx + xx;
+				const c2 = yy * nx + xx;
 				const k2 = layer * n + c2;
-				const turn = d0 < 0 ? 0 : this.turnCost[Math.min(Math.abs(d - d0), 8 - Math.abs(d - d0))]!;
-				const against = this.against[layer] === 'x' ? dx && !dy : this.against[layer] === 'y' ? dy && !dx : false;
-				const step = (dx && dy ? Math.SQRT2 * DIAGONAL : against ? AGAINST : 1) * this.pitch * this.layerCost[layer]!;
-				const base = g[k]! + step + turn;
+				const bend = d > d0 ? d - d0 : d0 - d;
+				const turn = d0 < 0 ? 0 : this.turnCost[bend > 4 ? 8 - bend : bend]!;
+				const base = g[k]! + steps[layer * 8 + d]! + turn;
 				if (base >= g[k2]!)
 					continue;
 				let extra = cost(layer, c2);
@@ -870,12 +932,12 @@ export class GridRun {
 				}
 			}
 			// 换层：同一格打过孔，各层都要放得下
-			if (stayOnLayer || this.maxVias.get(net) === 0)
+			if (!drills)
 				continue;
-			const down = g[k]! + this.viaCost * (this.viaFactor.get(net) ?? 1) * (this.tidying ? TIDY_FACTOR : 1);
+			const down = g[k]! + viaPrice;
 			for (let l2 = 0; l2 < L; l2++) {
 				const k2 = l2 * n + cell;
-				if (l2 === layer || down >= g[k2]! || !this.layerOk(net, l2))
+				if (l2 === layer || !usable[l2] || down >= g[k2]!)
 					continue;
 				let extra = viaSeen[cell]!;
 				if (Number.isNaN(extra)) {
@@ -931,7 +993,7 @@ export class GridRun {
 	}
 
 	private rippable(net: number): boolean {
-		return this.anyRip || (this.rips.get(net) ?? 0) < (this.yielding ? YIELD_RIPS : MAX_RIPS);
+		return this.anyRip || (!this.shielded.has(net) && (this.rips.get(net) ?? 0) < (this.yielding ? YIELD_RIPS : MAX_RIPS));
 	}
 
 	private walledIn(net: number, tree: GridPoint[], targets: Map<number, number>, hw: number, stayOnLayer: boolean): boolean {
@@ -981,7 +1043,7 @@ export class GridRun {
 			return 0;
 		const [x, y] = this.xy(cell);
 		const half = this.halfAt(net, layer, x, y, hw);
-		if (this.inKeepout(net, layer, x, y, half) || this.inRing(net, layer, x, y))
+		if (this.inKeepout(net, layer, x, y, half) || (this.ringed[layer]![cell] && this.inRing(net, layer, x, y)))
 			return -1;
 		return this.clearAt(net, layer, x, y, half);
 	}
@@ -1031,7 +1093,7 @@ export class GridRun {
 			return Infinity;
 		const [x, y] = this.xy(cell);
 		// 中心在盘外、边压到盘上也算盘中孔
-		if (this.onOwnPad(net, layer, x, y, this.task.viaDiameter / 2) || this.nearVia(layer, x, y) || this.inKeepout(net, layer, x, y, this.task.viaDiameter / 2) || this.inRing(net, layer, x, y))
+		if (this.onOwnPad(net, layer, x, y, this.task.viaDiameter / 2) || (layer === 0 && this.nearVia(net, x, y)) || this.inKeepout(net, layer, x, y, this.task.viaDiameter / 2) || (this.ringed[layer]![cell] && this.inRing(net, layer, x, y)))
 			return Infinity;
 		const r = this.clearAt(net, layer, x, y, this.task.viaDiameter / 2);
 		return r === 0 ? 0 : soft && r > 0 && this.rippable(r) ? ripCost : Infinity;
@@ -1052,7 +1114,7 @@ export class GridRun {
 					continue;
 				for (const k of list) {
 					const c = this.cu[k]!;
-					if (!c.alive || c.net === net || distance(c, x, y) >= reach - 1e-9)
+					if (c.net === net || distance(c, x, y) >= reach - 1e-9)
 						continue;
 					if (c.fixed)
 						return -1;
@@ -1089,7 +1151,7 @@ export class GridRun {
 		return false;
 	}
 
-	private nearVia(layer: number, x: number, y: number): boolean {
+	private nearVia(net: number, x: number, y: number): boolean {
 		const reach = this.task.srj.minViaHoleDiameter + this.task.holeToHole;
 		for (const cell of this.ownVias) {
 			const [vx, vy] = this.xy(cell);
@@ -1097,16 +1159,17 @@ export class GridRun {
 			if (d > 1e-6 && d < reach - 1e-9)
 				return true;
 		}
-		const grid = this.buckets[layer]!;
 		const [i2, j1, j2] = [this.bucketX(x + reach), this.bucketY(y - reach), this.bucketY(y + reach)];
 		for (let i = this.bucketX(x - reach); i <= i2; i++) {
 			for (let j = j1; j <= j2; j++) {
-				const list = grid[j * this.bnx + i];
+				const list = this.drilled[j * this.bnx + i];
 				if (!list)
 					continue;
 				for (const k of list) {
 					const c = this.cu[k]!;
-					if (c.alive && c.via && Math.hypot(c.x1 - x, c.y1 - y) < reach - 1e-9)
+					const d = Math.hypot(c.x1 - x, c.y1 - y);
+					const movable = c.net !== net && !c.fixed && d < this.task.viaDiameter / 2 + c.r + this.task.clearance - 1e-9;
+					if (d < reach - 1e-9 && !movable)
 						return true;
 				}
 			}
@@ -1124,7 +1187,7 @@ export class GridRun {
 					continue;
 				for (const k of list) {
 					const c = this.cu[k]!;
-					if (c.alive && c.fixed && c.rect && c.net === net && distance(c, x, y) < r - 1e-9)
+					if (c.fixed && c.rect && c.net === net && distance(c, x, y) < r - 1e-9)
 						return true;
 				}
 			}
@@ -1180,8 +1243,7 @@ export class GridRun {
 		this.unroute(net);
 		this.failed.delete(net);
 		this.routes.set(net, old);
-		for (const k of old.shapes)
-			this.cu[k]!.alive = true;
+		this.revive(old.shapes);
 	}
 
 	private unroute(net: number): void {
@@ -1189,22 +1251,62 @@ export class GridRun {
 		if (!r)
 			return;
 		this.routes.delete(net);
-		for (const k of r.shapes)
-			this.cu[k]!.alive = false;
+		this.retire(r.shapes);
 	}
 
-	private add(c: Cu, layers: number[]): number {
-		const k = this.cu.push(c) - 1;
+	/** 这块铜落在哪些桶里 */
+	private bucketsOf(c: Cu): number[][] {
 		const grow = c.rect ? 0 : c.r;
 		const [i1, i2] = [this.bucketX(Math.min(c.x1, c.x2) - grow), this.bucketX(Math.max(c.x1, c.x2) + grow)];
 		const [j1, j2] = [this.bucketY(Math.min(c.y1, c.y2) - grow), this.bucketY(Math.max(c.y1, c.y2) + grow)];
-		for (const l of layers) {
+		const out: number[][] = [];
+		for (const l of c.layers!) {
 			const grid = this.buckets[l]!;
 			for (let i = i1; i <= i2; i++) {
 				for (let j = j1; j <= j2; j++)
-					(grid[j * this.bnx + i] ??= []).push(k);
+					out.push(grid[j * this.bnx + i] ??= []);
 			}
 		}
+		if (c.via) {
+			for (let i = i1; i <= i2; i++) {
+				for (let j = j1; j <= j2; j++)
+					out.push(this.drilled[j * this.bnx + i] ??= []);
+			}
+		}
+		return out;
+	}
+
+	private retire(shapes: number[]): void {
+		for (const k of shapes) {
+			const c = this.cu[k]!;
+			if (!c.alive)
+				continue;
+			c.alive = false;
+			for (const list of this.bucketsOf(c))
+				list.splice(list.indexOf(k), 1);
+		}
+	}
+
+	private revive(shapes: number[]): void {
+		for (const k of shapes) {
+			const c = this.cu[k]!;
+			if (c.alive)
+				continue;
+			c.alive = true;
+			for (const list of this.bucketsOf(c)) {
+				let i = list.length;
+				while (i > 0 && list[i - 1]! > k)
+					i--;
+				list.splice(i, 0, k);
+			}
+		}
+	}
+
+	private add(c: Cu, layers: number[]): number {
+		c.layers = layers;
+		const k = this.cu.push(c) - 1;
+		for (const list of this.bucketsOf(c))
+			list.push(k);
 		return k;
 	}
 

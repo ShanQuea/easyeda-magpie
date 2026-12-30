@@ -9,8 +9,10 @@ import { createRouteRun } from '@jlc-magpie/router';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { adjustBoard, growLayout, layoutBricks, restoreBrickRefs, rolesOf, Workspace } from '../src';
 import { boardWith, carryOver, describePlaces, emptySpots, keepCopper, placedNow } from '../src/board-trial';
+import { onlyWordsChanged, wipeBox } from '../src/brick-build';
 import { movedParts } from '../src/brick-layout';
 import { pickPin } from '../src/brick-tools';
+import { measureTools } from '../src/measure-tools';
 
 // 封装是从嘉立创里读出来的真尺寸
 const foot = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures/brick-footprints.json'), 'utf8')) as { refs: Record<string, string>; pins: Record<string, Array<{ number: string; name: string }>>; components: Component[]; board: Board };
@@ -104,6 +106,54 @@ describe('积木板摆件', () => {
 		expect(movedParts(next, holdOf(roomy)).length).toBeLessThan(roomy.requests.length / 2);
 		expect(clashes(boardWith(small.board, next, wide))).toEqual([]);
 	});
+
+	describe('挪零件不乱动别人', () => {
+		const wide = outlineOf(54, 42);
+		const roomy = layoutBricks(small.board, small.parts, small.roles, wide, options);
+		const move = (...wishes: Array<{ ref: string; x?: number; y?: number; angle?: number; near?: string }>) => layoutBricks(small.board, small.parts, small.roles, wide, { ...options, hold: holdOf(roomy), holdTitle: roomy.title, wishes });
+		const lead = 'ldo_U1';
+		const caps = small.parts.get('ldo')!.map(p => p.ref).filter(ref => ref !== lead);
+
+		it('小电容点名放到芯片边上：芯片、插座一个不动', () => {
+			for (const near of [lead, 'mcu_U1', 'usb_J1']) {
+				const next = move({ ref: caps[0]!, near });
+				expect(next.unplaced).toEqual([]);
+				expect(movedParts(next, holdOf(roomy)).filter(ref => /_[UJ]\d/.test(ref))).toEqual([]);
+				expect(clashes(boardWith(small.board, next, wide))).toEqual([]);
+			}
+		});
+
+		it('点的位置正好压着主控：放到最近的空处，主控不动', () => {
+			const mcu = at(roomy, 'mcu_U1');
+			const next = move({ ref: caps[0]!, x: mcu.x + 5, y: mcu.y });
+			expect(movedParts(next, holdOf(roomy))).not.toContain('mcu_U1');
+			expect(clashes(boardWith(small.board, next, wide))).toEqual([]);
+		});
+
+		it('芯片点名放正中：占着正中的主控让开，主控的小件跟着主控走', () => {
+			const mcu = at(roomy, 'mcu_U1');
+			const next = move({ ref: lead, x: mcu.x, y: mcu.y });
+			expect(next.unplaced).toEqual([]);
+			expect(Math.hypot(at(next, lead).x - mcu.x, at(next, lead).y - mcu.y)).toBeLessThan(1.6);
+			const now = at(next, 'mcu_U1');
+			expect(Math.hypot(now.x - mcu.x, now.y - mcu.y)).toBeGreaterThan(5);
+			const mates = small.parts.get('mcu')!.map(p => p.ref).filter(ref => /_C\d/.test(ref) && Math.hypot(at(roomy, ref).x - mcu.x, at(roomy, ref).y - mcu.y) < 14);
+			for (const ref of mates)
+				expect(Math.hypot(at(next, ref).x - now.x, at(next, ref).y - now.y)).toBeLessThan(18);
+			expect(clashes(boardWith(small.board, next, wide))).toEqual([]);
+		});
+
+		it('芯片挪走、转向，它的小件照原来的队形跟着', () => {
+			const old = at(roomy, lead);
+			const next = move({ ref: lead, x: old.x, y: old.y, angle: ((old.angle ?? 0) + 90) % 360 });
+			expect(clashes(boardWith(small.board, next, wide))).toEqual([]);
+			const now = at(next, lead);
+			const far = (layout: typeof first, ref: string, c: { x: number; y: number }) => Math.hypot(at(layout, ref).x - c.x, at(layout, ref).y - c.y);
+			for (const ref of caps)
+				expect(far(next, ref, now)).toBeLessThan(far(roomy, ref, old) + 3);
+			expect(caps.some(ref => Math.abs(far(next, ref, now) - far(roomy, ref, old)) < 0.05)).toBe(true);
+		});
+	});
 });
 
 describe('板子说成文字', () => {
@@ -140,6 +190,14 @@ describe('改坏了照原样画回去', () => {
 		const back = carryOver(kept, elsewhere)!;
 		expect(back.tracks).toEqual([{ net: '3V3', layer: 'top', x1: 105, y1: -34, x2: 109, y2: -34, width: 0.3 }]);
 		expect(back.vias[0]).toMatchObject({ net: '3V3', x: 109, y: -34 });
+	});
+
+	it('擦板子连落在外面的线和孔一起擦', () => {
+		const board = wired();
+		const [w, h] = [board.outline![2] - board.outline![0], board.outline![3] - board.outline![1]];
+		expect(wipeBox(board)).toEqual([-5, -5, w + 5, h + 5]);
+		const stray = { ...board, vias: [...board.vias, { ...board.vias[0]!, x: board.outline![0] + 8, y: board.outline![1] - 30 }] };
+		expect(wipeBox(stray)[1]).toBeCloseTo(-35, 5);
 	});
 
 	it('有零件没回到原位就不硬画', () => {
@@ -198,6 +256,44 @@ describe('adjust_board', () => {
 		await expect(run({ moves: [{ part: 'nose', x: 1, y: 1 }] })).rejects.toThrow('bricks: usb, ldo, mcu, btn');
 		await expect(run({ moves: [{ part: 'btn' }] })).rejects.toThrow('Say where');
 		await expect(run({ moves: [] })).rejects.toThrow('Nothing to try');
+	});
+
+	it('查错全过的那版记下来；没记过、图改过就不退', async () => {
+		const { workspace } = ctx;
+		expect(await run({ back: true })).toMatchObject({ applied: false, reason: expect.stringContaining('No version') });
+		const board = { ...workspace.snapshot!.board!, tracks: [{ net: 'GND', layer: 'top' as const, x1: 1, y1: 1, x2: 5, y2: 1, width: 0.2 }] };
+		const real = { snapshot: workspace.snapshot, refresh: workspace.refresh, runDrc: workspace.host.runDrc };
+		let passed = true;
+		workspace.snapshot = { ...workspace.snapshot!, board };
+		workspace.refresh = async () => ({}) as never;
+		workspace.host.runDrc = async () => ({ passed, total: passed ? 0 : 1, categories: passed ? [] : [{ name: 'Clearance Error', count: 1, samples: [] }] }) as never;
+		try {
+			const drc = () => measureTools.find(t => t.name === 'run_drc')!.run(ctx, {}) as Promise<any>;
+			expect(await drc()).not.toHaveProperty('wayBack');
+			expect(workspace.good).toBe(board);
+			passed = false;
+			expect((await drc()).wayBack).toContain('back: true');
+			expect(workspace.good).toBe(board);
+			const [first, ...rest] = board.components;
+			workspace.snapshot = { ...workspace.snapshot, board: { ...board, components: [{ ...first!, pads: first!.pads.map(p => ({ ...p, net: 'OTHER' })) }, ...rest] } };
+			expect(await drc()).not.toHaveProperty('wayBack');
+			expect(await run({ back: true })).toMatchObject({ applied: false, reason: expect.stringContaining('circuit has changed') });
+			expect(written).toEqual([]);
+		}
+		finally {
+			workspace.snapshot = real.snapshot;
+			workspace.refresh = real.refresh;
+			workspace.host.runDrc = real.runDrc;
+			workspace.good = undefined;
+		}
+	});
+
+	it('只有字变了才算只改字；键的先后、摆在哪不算', () => {
+		const spec = { design: { instances: [] }, sheet: { amps: { 'VBUS': 3, '5V': 1 } }, layers: 4 as const, title: '灵鹊旋钮' };
+		expect(onlyWordsChanged({ ...spec, sheet: { amps: { '5V': 1, 'VBUS': 3 } }, title: '拧一下', spots: { U6: 'center' } }, spec)).toBe(true);
+		expect(onlyWordsChanged(spec, spec)).toBe(false);
+		expect(onlyWordsChanged({ ...spec, title: '拧一下', sheet: { amps: { VBUS: 5 } } }, spec)).toBe(false);
+		expect(onlyWordsChanged({ ...spec, title: '拧一下' }, undefined)).toBe(false);
 	});
 
 	it('不是 make_board 做的板子不碰', async () => {

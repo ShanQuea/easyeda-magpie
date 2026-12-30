@@ -2,7 +2,9 @@ import type { Copper, RoutingPlan } from '@jlc-magpie/core';
 import type { Board, Track } from '@jlc-magpie/model';
 import type { RouteOutput } from './convert';
 import type { RouteTask } from './task';
-import { boxGap, copperOf, gap, sharedLayers } from '@jlc-magpie/core';
+import { atNarrowPad, boxGap, copperOf, gap, NECK_REACH, sharedLayers } from '@jlc-magpie/core';
+
+export { atNarrowPad, NECK_REACH };
 
 export interface Violation {
 	nets: [string, string];
@@ -27,17 +29,6 @@ export interface RouteCheck {
 
 /** 碰上就算连上、线宽差这么点不算窄 */
 const EPS = 1e-3;
-
-export const NECK_REACH = 2;
-
-/** 这段线整个都在自己网络的窄脚旁边 */
-export function atNarrowPad(board: Board, t: Track, minimum: number): boolean {
-	return board.components.some(c => c.pads.some((p) => {
-		if (p.net !== t.net || (p.layer !== 'all' && p.layer !== t.layer) || Math.min(p.width, p.height) >= minimum)
-			return false;
-		return [[t.x1, t.y1], [t.x2, t.y2]].every(([x, y]) => Math.hypot(Math.max(0, Math.abs(x! - p.x) - p.width / 2), Math.max(0, Math.abs(y! - p.y) - p.height / 2)) <= NECK_REACH + 0.1);
-	}));
-}
 
 function insideOwnPad(board: Board, t: Track): boolean {
 	return board.components.some(c => c.pads.some(p => p.net === t.net && (p.layer === 'all' || p.layer === t.layer)

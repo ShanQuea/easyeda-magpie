@@ -7,6 +7,8 @@ import type { PlayJob, PlayResult } from '@jlc-magpie/sim';
 import type { LiveParts } from '@jlc-magpie/source';
 import type { DatasheetDocument, GuidanceSummary } from './documents';
 
+export interface RouteOptions { timeout?: number; beside?: boolean; signal?: AbortSignal }
+
 export interface DatasheetExtractOptions {
 	indexOnly?: boolean;
 	pages?: number[];
@@ -74,7 +76,8 @@ export interface DesignHost {
 	placePart: (lcsc: string, near: string, nets: Record<string, string>) => Promise<string>;
 	readProject?: (whole?: boolean) => Promise<ProjectSource | undefined>;
 	moveParts?: (moves: PartMove[]) => Promise<{ missing: string[] }>;
-	route?: (task: RouteTask, options?: { timeout?: number }) => Promise<{ out?: RouteOutput; error?: string }>;
+	route?: (task: RouteTask, options?: RouteOptions) => Promise<{ out?: RouteOutput; error?: string }>;
+	routesAtOnce?: () => number;
 	planLayout?: (snapshot: Snapshot, config: MagpieConfig, options: LayoutOptions) => Promise<LayoutPlan>;
 	rasterize?: (svg: string, width: number, height: number) => Promise<string>;
 	drawRouting?: (routing: RoutingDraft) => Promise<{ tracks: number; vias: number; pours?: number }>;
@@ -88,7 +91,7 @@ export interface DesignHost {
 	deleteParts?: (refs: string[]) => Promise<{ deleted: string[]; missing: string[] }>;
 	addKeepout?: (box: [number, number, number, number], layer: number, rules: number[], polygon?: Array<[number, number]>) => Promise<{ rebuilt: boolean }>;
 	/** 删走线、过孔（mil）：按网络、按框 */
-	deleteCopper?: (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean }) => Promise<{ tracks: number; vias: number; keepouts?: number }>;
+	deleteCopper?: (filter: { nets?: string[]; box?: [number, number, number, number]; tracks: boolean; vias: boolean; keepouts?: boolean; pours?: boolean }) => Promise<{ tracks: number; vias: number; keepouts?: number }>;
 	export3d?: () => Promise<{ obj: string; mtl?: string }>;
 	runSchematicDrc?: () => Promise<DrcResult>;
 	updatePcb?: () => Promise<{ parts: number }>;

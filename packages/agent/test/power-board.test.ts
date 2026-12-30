@@ -103,6 +103,9 @@ describe('大电流的板子', () => {
 		expect(vias.every(v => v.net === 'GND' && Math.abs(v.x - 24) <= 1.4 - 0.305 && Math.abs(v.y - 20) <= 3 - 0.305)).toBe(true);
 		expect(coolingVias({ ...board, vias }, AMPS)).toEqual([]);
 		expect(coolingVias(board, [])).toEqual([]);
+		// 还放在板子外面的件不打：孔会落在外面
+		const [x1, , , y2] = board.outline!;
+		expect(coolingVias({ ...board, outline: [x1, y2 + 50, x1 + 20, y2 + 70] }, AMPS)).toEqual([]);
 		const tracks = [{ net: 'IN1', layer: 'bottom' as const, x1: 20, y1: 20, x2: 28, y2: 20, width: 0.25 }];
 		const left = coolingVias({ ...board, tracks }, AMPS);
 		expect(left.length).toBeGreaterThan(0);

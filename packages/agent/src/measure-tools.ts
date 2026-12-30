@@ -1,5 +1,5 @@
 import type { AnalysisContext, Coating, ComponentFactConfig, Layout } from '@jlc-magpie/core';
-import type { BoardComponent } from '@jlc-magpie/model';
+import type { Board, BoardComponent } from '@jlc-magpie/model';
 import type { DrcResult } from './host';
 import type { Tool } from './tools';
 import type { Workspace } from './workspace';
@@ -30,6 +30,8 @@ async function needBoard(ctx: AnalysisContext, status: string): Promise<Layout> 
 
 const pf = (f: number) => `${Number((f * 1e12).toPrecision(2))}pF`;
 const volts = (v: number) => `${Number(v.toFixed(2))}V`;
+
+const WAY_BACK = 'An earlier version of this board passed every check. If one or two repairs do not bring it back to clean, adjust_board with back: true returns to that version exactly; do not leave the board worse than it was.';
 
 export const measureTools: Tool[] = [
 	{
@@ -316,7 +318,14 @@ export const measureTools: Tool[] = [
 		description: 'Run EasyEDA native DRC after PCB edits. Returns violation counts, samples (positions in mm from the outline bottom-left; the ids work in get_tracks, edit_tracks and repair_track_clearance, the short e123 numbers are only EasyEDA screen labels) and, for reported open nets, a copper-geometry cross-check. For poured nets, inspect check_ground. For openInGeometry, inspect the board and fix the actual route. For connectedInGeometry, inspect the reported pads and possible EasyEDA refresh/index issues before ripping up any copper. Geometry alone never clears native DRC.',
 		input: { type: 'object', properties: { reloadOnConnectionError: { type: 'boolean', description: 'If native connection errors persist after a refresh, save the PCB, reopen its tab once and run native DRC again. Default false.' } } },
 		write: true,
-		run: ({ workspace }, input) => verifyPcbDrc(workspace, input.reloadOnConnectionError === true),
+		async run({ workspace }, input) {
+			const drc = await verifyPcbDrc(workspace, input.reloadOnConnectionError === true);
+			if (drc.passed) {
+				await keepGood(workspace);
+				return drc;
+			}
+			return workspace.made && sameCircuit(workspace.good, workspace.snapshot?.board) ? { ...drc, wayBack: WAY_BACK } : drc;
+		},
 	},
 	{
 		name: 'check_schematic',
@@ -437,6 +446,19 @@ export function locatable(result: DrcResult, outline?: [number, number, number, 
 			}),
 		})),
 	};
+}
+
+/** 查错全过：这一版记下来 */
+export async function keepGood(workspace: Workspace): Promise<void> {
+	if (!workspace.snapshot?.board?.tracks.length)
+		return;
+	await workspace.refresh({ pcbOnly: true });
+	workspace.good = workspace.snapshot.board;
+}
+
+export function sameCircuit(a: Board | undefined, b: Board | undefined): boolean {
+	const wiring = (board: Board) => board.components.map(c => `${c.ref} ${c.pads.map(p => `${p.number}=${p.net ?? ''}`).sort().join(' ')}`).sort().join('\n');
+	return !!a && !!b && wiring(a) === wiring(b);
 }
 
 export async function verifyPcbDrc(workspace: Workspace, reloadOnConnectionError = false) {

@@ -184,6 +184,7 @@ async function loop(options: AgentOptions): Promise<AgentEnd> {
 			options.retryWait ?? RETRY_WAIT,
 			signal,
 			(attempt, error) => onEvent?.({ type: 'retry', attempt, error }),
+			step > 0,
 		);
 		let completion: Awaited<ReturnType<typeof provider.complete>>;
 		for (let recovery = 0; ; recovery++) {
@@ -875,21 +876,21 @@ function fallbackPageSelection(request: GuidanceSubagentRequest): { textPages: n
 	return { textPages, figurePages };
 }
 
-function transient(error: unknown): boolean {
+function transient(error: unknown, worked = false): boolean {
 	if (error instanceof Stopped)
 		return false;
 	if (error instanceof LlmError)
-		return error.status === undefined || error.status === 429 || error.status >= 500;
+		return error.status === undefined || error.status === 429 || error.status >= 500 || (worked && error.status === 401);
 	return true;
 }
 
-async function retrying<T>(work: () => Promise<T>, waits: number[], signal: AbortSignal | undefined, onRetry: (attempt: number, error: string) => void): Promise<T> {
+async function retrying<T>(work: () => Promise<T>, waits: number[], signal: AbortSignal | undefined, onRetry: (attempt: number, error: string) => void, worked = false): Promise<T> {
 	for (let attempt = 0; ; attempt++) {
 		try {
 			return await work();
 		}
 		catch (error) {
-			if (attempt >= waits.length || signal?.aborted || !transient(error))
+			if (attempt >= waits.length || signal?.aborted || !transient(error, worked))
 				throw error;
 			onRetry(attempt + 1, error instanceof Error ? error.message : String(error));
 			await stoppable(new Promise(resolve => setTimeout(resolve, waits[attempt])), signal);

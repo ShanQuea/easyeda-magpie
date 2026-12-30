@@ -17,7 +17,7 @@ export { buildGift, GIFT_STAGES, GiftBuildError } from './gift-build';
 export { layoutGift } from './gift-layout';
 export type { GuidanceRecord } from './guidance-cache';
 export { freshGuidance, GUIDANCE_CACHE_DAY_OPTIONS, GUIDANCE_CACHE_DAYS, GUIDANCE_MAX_BYTES, GUIDANCE_MAX_RECORDS, GUIDANCE_SCHEMA, guidanceEvictions, guidanceMarkdown, guidanceMemoryMarkdown, guidanceRecord, guidanceTtl, mergeGuidance, newerGuidance, validGuidanceRecord, validGuidanceSummary } from './guidance-cache';
-export type { BlockDraft, BoardImage, CopperLayerCount, DatasheetExtractOptions, DesignHost, DrcResult, ManufacturingFile, ManufacturingKind, PartCandidate, PartMove, PartQuery, ProjectSource, RoutingDraft } from './host';
+export type { BlockDraft, BoardImage, CopperLayerCount, DatasheetExtractOptions, DesignHost, DrcResult, ManufacturingFile, ManufacturingKind, PartCandidate, PartMove, PartQuery, ProjectSource, RouteOptions, RoutingDraft } from './host';
 export { isConnectionError } from './host';
 export type { InterconnectReport } from './interconnect';
 export { checkInterconnects } from './interconnect';

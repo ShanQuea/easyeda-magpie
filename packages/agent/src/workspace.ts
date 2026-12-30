@@ -1,7 +1,7 @@
 import type { KeptPins } from '@jlc-magpie/bricks';
 import type { Catalog } from '@jlc-magpie/catalog';
 import type { AnalysisContext, ComponentFactConfig, LayoutPlan, MagpieConfig, PlanOverride } from '@jlc-magpie/core';
-import type { Locale, ReviewReport, Snapshot } from '@jlc-magpie/model';
+import type { Board, Locale, ReviewReport, Snapshot } from '@jlc-magpie/model';
 import type { RouteOutput, RouteStrategy } from '@jlc-magpie/router/post';
 import type { SchematicBlock } from '@jlc-magpie/source';
 import type { BrickLayout } from './brick-layout';
@@ -50,6 +50,10 @@ export class Workspace {
 	brickPins: KeptPins = {};
 	made?: { spec: unknown; layout: Omit<BrickLayout, 'requests' | 'unplaced'> };
 
+	good?: Board;
+
+	currents?: Record<string, number>;
+
 	constructor(readonly host: DesignHost, public config: MagpieConfig = {}, public catalog?: Catalog) {}
 
 	forgetBoard(): void {
@@ -57,6 +61,7 @@ export class Workspace {
 		this.report = undefined;
 		this.reported = undefined;
 		this.boardStatus = 'not read';
+		this.good = undefined;
 		this.assumptions = { rails: {}, loads: {} };
 		this.routing = [];
 		this.strategy = {};
@@ -174,6 +179,7 @@ export class Workspace {
 			...this.config,
 			rails: { ...this.config.rails, ...this.assumptions.rails },
 			loads: { ...this.config.loads, ...this.assumptions.loads },
+			currents: { ...this.config.currents, ...this.currents ?? (this.made?.spec as { sheet?: { amps?: Record<string, number> } } | undefined)?.sheet?.amps },
 			...groundNets.length > 0 && { groundNets },
 			...Object.keys(components).length > 0 && { components },
 			...ignore.length > 0 && { ignore },

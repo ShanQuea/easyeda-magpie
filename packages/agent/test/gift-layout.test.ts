@@ -3,7 +3,8 @@ import type { Board, BoardComponent } from '@jlc-magpie/model';
 import type { BrickParts } from '../src';
 import { describe, expect, it } from 'vitest';
 import { brickRefs, layoutGift, restoreBrickRefs, Workspace } from '../src';
-import { matchBrickRefs } from '../src/brick-tools';
+import { layoutBricks, layoutChoices, mouthOf } from '../src/brick-layout';
+import { matchBrickRefs, seatParts } from '../src/brick-tools';
 
 function part(ref: string, w: number, h: number, nets: Array<string | undefined>): BoardComponent {
 	return {
@@ -60,5 +61,78 @@ describe('编号被编辑器改过以后认回来', () => {
 
 	it('分不清时不猜', () => {
 		expect(matchBrickRefs(setup(), [{ ref: 'SW7', lcsc: 'C1' }, { ref: 'SW8', lcsc: 'C1' }])).toEqual(['SW3', 'SW2']);
+	});
+});
+
+describe('整页重新编号后照接线认', () => {
+	const chip = (ref: string, a: string, b: string) => ({ ref, lcsc: 'C9', pins: [{ number: '1', name: '1', net: a }, { number: '2', name: '2', net: b }] }) as never;
+	const seat = (parts: Array<[string, string, string]>) => [{ instance: 'motor', named: new Set(['GND']), parts: parts.map(([key, a, b]) => ({ key, lcsc: 'C9', nets: { 1: a, 2: b } })) }];
+	const seats = seat([['A', 'SO_A', 'GND'], ['B', 'SO_B', 'GND'], ['C', 'SO_C', 'GND']]);
+	const before = new Map([['motor', [{ key: 'A', ref: 'U9' }, { key: 'B', ref: 'U10' }, { key: 'C', ref: 'U11' }]]]);
+
+	it('编号整体错开，旧编号正好落在别的零件头上，也不会认错', () => {
+		const { map, free } = seatParts(seats, [chip('U13', 'SO_C', 'GND'), chip('U11', 'SO_A', 'GND'), chip('U12', 'SO_B', 'GND')], before);
+		expect(free).toEqual([]);
+		expect(map.get('motor')!.map(p => p.ref)).toEqual(['U11', 'U12', 'U13']);
+	});
+
+	it('接线一样的几颗：没改号的留着原来的', () => {
+		const same = seat([['A', 'VM', 'GND'], ['B', 'VM', 'GND']]);
+		const { map } = seatParts(same, [chip('C1', 'VM', 'GND'), chip('C2', 'VM', 'GND')], new Map([['motor', [{ key: 'A', ref: 'C2' }, { key: 'B', ref: 'C1' }]]]));
+		expect(map.get('motor')!.map(p => p.ref)).toEqual(['C2', 'C1']);
+	});
+
+	it('少了一颗就不算认出，多出来的如实报', () => {
+		const { map, free } = seatParts(seats, [chip('U11', 'SO_A', 'GND'), chip('U12', 'SO_B', 'GND')], before);
+		expect(map.size).toBe(0);
+		expect(free).toEqual(['U11', 'U12']);
+	});
+});
+
+describe('只画了焊盘的插座', () => {
+	const pad = (number: string, x: number, y: number, width: number, height = 3.5) => ({ number, x, y, width, height, ...number < '4' && { net: `PH${number}` } });
+	const socket = { ref: 'CN1', x: 0, y: 0, angle: 0, side: 'top', body: [-6.15, -4.7, 6.15, 4.7], pads: [pad('1', -2, 2.95, 1), pad('2', 0, 2.95, 1), pad('3', 2, 2.95, 1), pad('4', 4.4, -2.95, 1.5), pad('5', -4.4, -2.95, 1.5)] } as unknown as BoardComponent;
+
+	it('口在固定脚那一侧', () => {
+		expect(mouthOf(socket)).toBe('bottom');
+		// 立式排针：一排脚一样大，没有朝向可认
+		expect(mouthOf({ ...socket, body: [-4.4, -1.8, 4.4, 1.8], pads: [-3.8, -1.3, 1.3, 3.8].map((x, i) => pad(String(i + 1), x, 0, 1)) as BoardComponent['pads'] })).toBeUndefined();
+	});
+
+	it('圆板上也放得下，铜离板边够远', () => {
+		const round = Array.from({ length: 72 }, (_, i): Pt => [29 + 29 * Math.cos(i * Math.PI / 36), 29 + 29 * Math.sin(i * Math.PI / 36)]);
+		const roles = new Map([['motor', { category: 'motor' as const, place: { edge: { J1: 'plug' as const } } }]]);
+		const { requests, unplaced } = layoutBricks({ components: [socket], tracks: [], vias: [], pours: [] } as unknown as Board, new Map([['motor', [{ key: 'J1', ref: 'CN1' }]]]), roles, round);
+		expect(unplaced).toEqual([]);
+		expect(requests[0]!.angle).toBe(0);
+		expect(Math.hypot(requests[0]!.x + 5.15 - 29, requests[0]!.y - 4.7 - 29)).toBeLessThan(29 - 0.34);
+	});
+});
+
+describe('零件多的板子多摆几种再挑', () => {
+	const pads = (n: number, pitch: number) => Array.from({ length: n }, (_, i) => ({ number: String(i + 1), net: i % 7 === 0 ? 'GND' : i % 5 === 0 ? '3V3' : `S${i}`, x: 200 + (i < n / 2 ? -3 : 3), y: 200 + (i % (n / 2) - n / 4) * pitch, width: 0.8, height: 0.2 }));
+	const chip = { ref: 'U1', x: 200, y: 200, angle: 0, side: 'top', body: [196.5, 196.5, 203.5, 203.5], pads: pads(32, 0.4) } as unknown as BoardComponent;
+	const small = Array.from({ length: 62 }, (_, i) => part(`R${i}`, 1.6, 0.8, [i % 2 ? '3V3' : `S${i % 31}`, i % 2 ? 'GND' : `S${(i + 9) % 31}`]));
+	const big = { components: [chip, ...small], tracks: [], vias: [], pours: [] } as unknown as Board;
+	const square: Pt[] = [[0, 0], [60, 0], [60, 60], [0, 60]];
+	const roles = new Map([['mcu', { category: 'mcu' as const }], ['more', { category: 'interface' as const }]]);
+	const parts: BrickParts = new Map([['mcu', [{ key: 'U1', ref: 'U1' }, ...small.slice(0, 12).map((c, i) => ({ key: i % 2 ? `C${i}` : `R${i}`, ref: c.ref }))]], ['more', small.slice(12).map((c, i) => ({ key: `R${i}`, ref: c.ref }))]]);
+
+	it('主控换着地方各摆一种，都摆得下；点了名就只摆一种', async () => {
+		const options = { polish: 300 };
+		const all = await layoutChoices(big, parts, roles, square, options);
+		expect(all.length).toBeGreaterThan(4);
+		expect(all.every(l => !l.unplaced.length)).toBe(true);
+		expect(new Set(all.map(l => l.requests.find(r => r.ref === 'U1')!).map(r => `${r.x},${r.y}`)).size).toBeGreaterThan(3);
+		expect(await layoutChoices(big, parts, roles, square, { ...options, spots: { mcu: 'left' } })).toHaveLength(1);
+	});
+
+	it('主控的滤波电容贴着它，别的块离它远一点', () => {
+		const { requests } = layoutBricks(big, parts, roles, square, { polish: 0 });
+		const at = (ref: string) => requests.find(r => r.ref === ref)!;
+		const far = (ref: string) => Math.max(Math.abs(at(ref).x - at('U1').x), Math.abs(at(ref).y - at('U1').y));
+		const own = small.slice(0, 12).filter((_, i) => i % 2).map(c => far(c.ref));
+		expect(Math.max(...own)).toBeLessThan(9);
+		expect(Math.min(...small.slice(12).map(c => far(c.ref)))).toBeGreaterThan(3.5 + 2);
 	});
 });

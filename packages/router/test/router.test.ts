@@ -5,6 +5,7 @@ import { createAnalysisContext, resolveConfig, routingPlan } from '@jlc-magpie/c
 import { describe, expect, it } from 'vitest';
 import { BoardBuilder, SnapshotBuilder } from '../../core/test/builder';
 import { buildRouteTask, checkRouting, convert, createRouteRun, faults, finish, GridRun, groundPaths, mergeRepair, octilinear, outsideObstacles, planRepair, pourConnectivity, relieve, RouteRun, sameLayerGroundBridges, segmentInShape, spansAt, tighten, withRouting } from '../src';
+import { shave } from '../src/repair';
 import { routingAngles } from '../src/tighten';
 
 function board(): Snapshot {
@@ -294,6 +295,21 @@ describe('真跑一遍', () => {
 	}, 60_000);
 });
 
+it('间距只差一丝：最细的线也能在那儿再削一小截，削到板子规则许的为止', () => {
+	const s = board();
+	const b = { ...s.board!, components: [], tracks: [{ net: 'OTHER', layer: 'top' as const, x1: 10, y1: 5, x2: 10.1, y2: 5, width: 0.3 }], vias: [] };
+	const plan = planOf(s);
+	const base = buildRouteTask(s.board!, plan);
+	const task = { ...base, clearance: 0.152, srj: { ...base.srj, minTraceWidth: 0.1524 } };
+	// 差 0.004mm
+	const out = { tracks: [{ net: 'SIG', layer: 'top' as const, x1: 6, y1: 5.15 + 0.148 + 0.0762, x2: 14, y2: 5.15 + 0.148 + 0.0762, width: 0.1524 }], vias: [] };
+	const withRule = (min: number) => shave({ ...b, rules: { ...b.rules, track: { min, default: 0.254 } } } as never, task, plan, out);
+	const fixed = withRule(0.127);
+	expect(fixed.check.violations).toEqual([]);
+	expect(Math.min(...fixed.out.tracks.map(t => t.width))).toBeGreaterThan(0.14);
+	expect(withRule(0.1524).check.violations.length).toBeGreaterThan(0);
+});
+
 /** 只有 0/45/90° 的段 */
 it('怪角度的线段报出长度，焊盘口上的一小截和长斜线分得开', () => {
 	const line = (x2: number, y2: number) => ({ net: 'A', layer: 'top', width: 0.2, x1: 0, y1: 0, x2, y2 });
@@ -340,6 +356,22 @@ describe('网格布线器', () => {
 		expect(result.check.violations).toEqual([]);
 		expect(result.angles).toEqual([]);
 		expect(octilinearOnly(result.out.tracks)).toBe(true);
+	});
+
+	it('别的网络的过孔挡着，挤得开就不算死路；自己的、固定的照旧离开孔距', () => {
+		const source = new SnapshotBuilder().part('connector', 'J1', ['A']).part('connector', 'J2', ['A']).part('connector', 'J3', ['B']).part('connector', 'J4', ['B']).build();
+		const board = new BoardBuilder(source).outline(0, 0, 24, 22).place('J1', 2, 11, { 1: [0, 0] }).place('J2', 22, 11, { 1: [0, 0] }).place('J3', 2, 2, { 1: [0, 0] }).place('J4', 6, 2, { 1: [0, 0] }).track('WALL', 'top', 12, 3, 12, 19, 0.3).via('WALL', 12, 19).build();
+		const run = new GridRun(buildRouteTask(board.board!, planOf(board))) as any;
+		while (!run.done)
+			run.step(1000);
+		const id = (net: string) => run.netNames.indexOf(net) as number;
+		const via = run.routes.get(id('A')).vias[0] as number;
+		const beside = (net: string, cell: number, soft: boolean) => run.viaBlocked(id(net), 0, cell, soft, 2) as number;
+		expect(beside('B', via + 1, true)).toBeLessThan(Infinity);
+		expect(beside('B', via + 1, false)).toBe(Infinity);
+		expect(beside('A', via + 1, true)).toBe(Infinity);
+		const fixed = Math.round((19 - run.y0) / run.pitch) * run.nx + Math.round((12 - run.x0) / run.pitch);
+		expect(beside('B', fixed + 2, true)).toBe(Infinity);
 	});
 
 	it.each([1, 2])('同层要绕远时用 %i 个过孔缩短路线，并通过线角和间距验收', (viaCount) => {
